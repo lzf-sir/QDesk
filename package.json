@@ -1,0 +1,11 @@
+{
+  "name": "qdesk",
+  "private": true,
+  "version": "0.0.1",
+  "description": "QDesk - 类 Codex 的测试 Agent 工作台（monorepo 根）",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}
