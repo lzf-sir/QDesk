@@ -36,6 +36,14 @@ export interface ToolParam {
   value: string
 }
 
+/** 工具卡片内的断言行（如 HTTP 断言：期望 / 实际 / 是否通过） */
+export interface ToolAssertion {
+  expression: string
+  expected: string
+  actual: string
+  passed: boolean
+}
+
 export interface TimelineItemBase {
   id: string
   at: string
@@ -61,6 +69,8 @@ export interface ToolCallItem extends TimelineItemBase {
   params: ToolParam[]
   resultLabel: string
   result: string
+  /** 可选：结构化断言结果（接口测试等场景） */
+  assertions?: ToolAssertion[]
 }
 
 export interface ReflectionItem extends TimelineItemBase {
@@ -89,6 +99,8 @@ export interface ApprovalItem extends TimelineItemBase {
   reason: string
   risk: 'low' | 'medium' | 'high'
   target: string
+  /** 审批状态；缺省视为待审批 */
+  status?: 'pending' | 'approved' | 'rejected'
 }
 
 export interface DiffLine {

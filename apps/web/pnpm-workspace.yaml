@@ -1,0 +1,5 @@
+# M1 临时设置（pnpm 11 自动创建的构建批准）：
+# 并入根 workspace 后删除本文件，把 allowBuilds 上移到根 pnpm-workspace.yaml
+#（根配置归 Loop 负责）。
+allowBuilds:
+  esbuild: true
