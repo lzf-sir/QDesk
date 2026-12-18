@@ -45,5 +45,6 @@
         { "kind": "response", "name": "run-report.html", "uri": "reports/s-001.html" }
       ]
     }
+    }
   ]
 }
