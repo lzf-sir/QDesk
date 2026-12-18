@@ -1,11 +1,4 @@
 packages:
-  - "apps/*"
   - "packages/*"
+  - "apps/*"
   - "services/*"
-
-allowBuilds:
-  esbuild: true
-
-# 允许依赖执行其构建脚本（esbuild 需要安装平台二进制）
-onlyBuiltDependencies:
-  - "esbuild"

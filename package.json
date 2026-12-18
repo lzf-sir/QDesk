@@ -2,10 +2,13 @@
   "name": "qdesk",
   "private": true,
   "version": "0.0.1",
-  "description": "QDesk - 类 Codex 的测试 Agent 工作台（monorepo 根）",
+  "packageManager": "pnpm@9.12.0",
   "scripts": {
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
   }
 }
