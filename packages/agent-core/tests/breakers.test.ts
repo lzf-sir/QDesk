@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { MockProvider } from '@qdesk/providers';
-import type { ProviderResponse } from '@qdesk/providers';
+import type { MockScript, ProviderResponse } from '@qdesk/providers';
 import { createAgent, echoTool } from '../src/index.js';
 import { baseBudget, collect, types } from './helpers.js';
 
 const TASK = '熔断测试';
 
-function runWith(script: ProviderResponse[] | ((req: never) => ProviderResponse), budget = baseBudget) {
+function runWith(script: MockScript, budget = baseBudget) {
   const agent = createAgent({
     workbench: 'api',
     systemPrompt: 'test',
     tools: [echoTool],
-    provider: new MockProvider(script as ProviderResponse[]),
+    provider: new MockProvider(script),
     budget,
   });
   return collect(agent.run(TASK));
