@@ -1,0 +1,25 @@
+{
+  "name": "@qdesk/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "QDesk 服务层：会话服务（Fastify REST，M1 内存存储，createAgent 事件流）",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "agent-core": "workspace:*",
+    "@qdesk/providers": "workspace:*",
+    "fastify": "^5.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.0.0"
+  }
+}
