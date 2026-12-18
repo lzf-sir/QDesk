@@ -34,13 +34,13 @@ interface Event {
 
 | type | payload |
 |---|---|
-| `message` | `{ role: 'user' \\| 'assistant', text: string }` |
-| `plan` | `{ steps: [{ id, title, status: 'pending' \\| 'running' \\| 'done' \\| 'failed' }] }` |
+| `message` | `{ role: 'user' \| 'assistant', text: string }` |
+| `plan` | `{ steps: [{ id, title, status: 'pending' \| 'running' \| 'done' \| 'failed' }] }` |
 | `tool_call` | `{ callId, tool, args, status: 'running' }` |
-| `tool_result` | `{ callId, tool, status: 'ok' \\| 'error', resultSummary: string }` |
+| `tool_result` | `{ callId, tool, status: 'ok' \| 'error', resultSummary: string }` |
 | `reflect` | `{ note: string }` |
 | `report` | `{ summary: string, metrics: [{ name, value }], artifacts: [{ kind, name, uri? }] }` |
-| `approval_request` | `{ approvalId, action, risk: 'high', status: 'pending' \\| 'approved' \\| 'rejected' }` |
+| `approval_request` | `{ approvalId, action, risk: 'high', status: 'pending' \| 'approved' \| 'rejected' }` |
 | `error` | `{ code, message, retryable: boolean }` |
 
 ## agent-core 最小 API（Loop 实现；Pixel 只按事件渲染）

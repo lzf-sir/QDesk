@@ -44,6 +44,7 @@
         { "kind": "case_set", "name": "orders-cases.json", "uri": "fixtures/orders-cases.json" },
         { "kind": "response", "name": "run-report.html", "uri": "reports/s-001.html" }
       ]
-    } }
+    }
+    }
   ]
 }
