@@ -11,6 +11,7 @@ import {
   WorkbenchSwitcher,
 } from '@qdesk/ui'
 import type { Session, TimelineItem, WorkbenchId } from '@qdesk/ui'
+import { buildSessionFromFixture } from './data/fixtureSession'
 import { MODELS, SESSIONS, WORKBENCHS } from './data/mock'
 
 let seq = 0
@@ -20,9 +21,13 @@ const uid = (prefix: string) =>
 const clockNow = () =>
   new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 
+// 契约 fixture（docs/contracts/fixtures/m1-demo-events.json）渲染的主会话，置于接口台首位
+const fixtureSession = buildSessionFromFixture()
+const ALL_SESSIONS: Session[] = [fixtureSession, ...SESSIONS]
+
 const initialActive = (): Record<WorkbenchId, string> => {
   const pick = (id: WorkbenchId) => {
-    const found = SESSIONS.find((s) => s.workbenchId === id)
+    const found = ALL_SESSIONS.find((s) => s.workbenchId === id)
     if (!found) throw new Error(`mock 缺少工作台 ${id} 的会话`)
     return found.id
   }
@@ -32,12 +37,13 @@ const initialActive = (): Record<WorkbenchId, string> => {
 /**
  * QDesk Web 开发壳（M1）：
  * 左栏三工作台切换 + 各台独立会话历史；中栏对话时间线；
- * 右栏计划步骤与产物预览（可折叠）；底部输入区。全部 mock 驱动。
+ * 右栏计划步骤与产物预览（可折叠）；底部输入区。
+ * 接口台主会话来自契约 fixture，其余为 mock 示例。
  */
 export default function App() {
   const [loading, setLoading] = useState(true)
   const [workbenchId, setWorkbenchId] = useState<WorkbenchId>('api')
-  const [sessions, setSessions] = useState<Session[]>(SESSIONS)
+  const [sessions, setSessions] = useState<Session[]>(ALL_SESSIONS)
   const [activeByWb, setActiveByWb] = useState<Record<WorkbenchId, string>>(initialActive)
   const [drafts, setDrafts] = useState<Record<WorkbenchId, string>>({
     functional: '',

@@ -62,13 +62,13 @@ interface BoundaryState {
 
 /** 顶层错误边界：任何渲染异常都降级为错误态，避免整页白屏 */
 export class ErrorBoundary extends Component<BoundaryProps, BoundaryState> {
-  state: BoundaryState = { error: null }
+  override state: BoundaryState = { error: null }
 
   static getDerivedStateFromError(error: Error): BoundaryState {
     return { error }
   }
 
-  componentDidCatch(error: Error) {
+  override componentDidCatch(error: Error) {
     console.error('[QDesk] 渲染异常：', error)
   }
 
@@ -76,7 +76,7 @@ export class ErrorBoundary extends Component<BoundaryProps, BoundaryState> {
     this.setState({ error: null })
   }
 
-  render() {
+  override render() {
     if (this.state.error) {
       return (
         <ErrorState message={this.state.error.message} onRetry={this.reset} />
