@@ -1,129 +1,145 @@
-/**
- * demo：无 API key、用 mock provider 完整跑一次 Plan → Act → Observe → Reflect 循环。
- *
- * 运行：pnpm --filter @qdesk/agent-core demo
- */
-import {
-  MockProvider,
-  OpenAIChatProvider,
-  ToolRegistry,
-  runAgent,
-  type RunReport,
-  type TraceStep,
-} from "../src/index.js";
+import { pathToFileURL } from 'node:url';
+import { MockProvider } from '@qdesk/providers';
+import type { ProviderResponse } from '@qdesk/providers';
+import { createAgent, echoTool } from '../src/index.js';
+import type { Event, Session } from '../src/types.js';
 
-function printTrace(s: TraceStep): void {
-  const dur = `${s.durationMs}ms`;
-  const bits: string[] = [`step ${s.step}`, s.type.padEnd(7), dur.padStart(7)];
-  if (s.toolName) bits.push(`tool=${s.toolName}`);
-  if (s.resultSummary) bits.push(`→ ${s.resultSummary.replace(/\s+/g, " ").slice(0, 120)}`);
-  if (s.error) bits.push(`error=${s.error}`);
-  if (s.tokens) bits.push(`tokens=${s.tokens.totalTokens}`);
-  console.log(`  [${String(s.seq).padStart(2)}] ${bits.join(" | ")}`);
+export const DEMO_TASK = '对订单模块做接口回归：登录→创建订单→查询订单';
+
+const usage = { promptTokens: 60, completionTokens: 30 };
+
+/**
+ * 与 docs/contracts/fixtures/m1-demo-events.json 同构的确定性脚本：
+ * MockProvider 离线逐轮返回，驱动 message → plan → tool_call/tool_result ×3
+ * → reflect → plan → report 的完整循环（与 fixture 相同的事件类型序列）。
+ */
+export const DEMO_SCRIPT: ProviderResponse[] = [
+  {
+    toolCalls: [
+      {
+        id: 't1',
+        name: 'plan',
+        args: {
+          steps: [
+            { id: 'p1', title: '导入接口定义', status: 'running' },
+            { id: 'p2', title: '生成测试用例', status: 'pending' },
+            { id: 'p3', title: '执行断言', status: 'pending' },
+            { id: 'p4', title: '汇总报告', status: 'pending' },
+          ],
+        },
+      },
+    ],
+    usage,
+  },
+  { toolCalls: [{ id: 'c1', name: 'echo', args: { text: '解析 3 个接口、12 个参数' } }], usage },
+  {
+    toolCalls: [
+      {
+        id: 't2',
+        name: 'plan',
+        args: {
+          steps: [
+            { id: 'p1', title: '导入接口定义', status: 'done' },
+            { id: 'p2', title: '生成测试用例', status: 'running' },
+            { id: 'p3', title: '执行断言', status: 'pending' },
+            { id: 'p4', title: '汇总报告', status: 'pending' },
+          ],
+        },
+      },
+    ],
+    usage,
+  },
+  {
+    toolCalls: [
+      { id: 'c2', name: 'echo', args: { text: '生成 18 条用例' } },
+      { id: 'c3', name: 'echo', args: { text: '16/18 通过，2 条失败' } },
+    ],
+    usage,
+  },
+  {
+    toolCalls: [
+      {
+        id: 't3',
+        name: 'reflect',
+        args: { note: '2 条失败集中在库存边界值，属断言预期过严，修正预期后重跑通过' },
+      },
+    ],
+    usage,
+  },
+  {
+    toolCalls: [
+      {
+        id: 't4',
+        name: 'plan',
+        args: {
+          steps: [
+            { id: 'p1', title: '导入接口定义', status: 'done' },
+            { id: 'p2', title: '生成测试用例', status: 'done' },
+            { id: 'p3', title: '执行断言', status: 'done' },
+            { id: 'p4', title: '汇总报告', status: 'done' },
+          ],
+        },
+      },
+    ],
+    usage,
+  },
+  {
+    toolCalls: [
+      {
+        id: 't5',
+        name: 'report',
+        args: {
+          summary: '订单模块 3 接口 18 用例，修正断言预期后全部通过',
+          metrics: [
+            { name: '接口覆盖率', value: '100%' },
+            { name: '用例通过率', value: '18/18' },
+            { name: '执行时长', value: '15s' },
+          ],
+          artifacts: [
+            { kind: 'case_set', name: 'orders-cases.json', uri: 'fixtures/orders-cases.json' },
+            { kind: 'response', name: 'run-report.html', uri: 'reports/s-001.html' },
+          ],
+        },
+      },
+    ],
+    usage,
+  },
+];
+
+/** 离线跑一遍完整循环，返回与 fixture 同构的 { session, events } */
+export async function runDemo(): Promise<{ session: Session; events: Event[] }> {
+  const provider = new MockProvider(DEMO_SCRIPT);
+  const agent = createAgent({
+    workbench: 'api',
+    systemPrompt: '你是 QDesk 接口测试工作台的测试 Agent，负责计划、执行与汇报。',
+    tools: [echoTool],
+    provider,
+    budget: { maxSteps: 20, stepTimeoutMs: 5_000, totalTimeoutMs: 60_000, maxTokens: 100_000 },
+  });
+
+  const events: Event[] = [];
+  for await (const e of agent.run(DEMO_TASK)) events.push(e);
+
+  const first = events[0];
+  const hasError = events.some((e) => e.type === 'error');
+  const session: Session = {
+    id: first?.sessionId ?? 's-unknown',
+    workbench: 'api',
+    title: DEMO_TASK,
+    createdAt: first?.ts ?? new Date().toISOString(),
+    status: hasError ? 'error' : 'done',
+  };
+  return { session, events };
 }
 
 async function main(): Promise<void> {
-  console.log("=== QDesk agent-core demo（mock provider，无需 API key）===\n");
-
-  // API key 只从环境变量读；这里只报告有没有，绝不打印 key 内容
-  try {
-    new OpenAIChatProvider();
-    console.log("检测到 OPENAI_API_KEY（本 demo 不使用它，仅演示可构造）\n");
-  } catch {
-    console.log("未设置 OPENAI_API_KEY：本 demo 全程使用 mock provider\n");
-  }
-
-  // 工具注册：name / description / JSON Schema 参数 / 权限级别
-  const tools = new ToolRegistry();
-  tools.register({
-    name: "calc_add",
-    description: "两数相加，返回和",
-    parameters: {
-      type: "object",
-      properties: {
-        a: { type: "number" },
-        b: { type: "number" },
-      },
-      required: ["a", "b"],
-      additionalProperties: false,
-    },
-    permission: "low",
-    handler: (args) => String((args.a as number) + (args.b as number)),
-  });
-  tools.register({
-    name: "echo",
-    description: "原样回显一段文本",
-    parameters: {
-      type: "object",
-      properties: { message: { type: "string", minLength: 1 } },
-      required: ["message"],
-      additionalProperties: false,
-    },
-    handler: (args) => String(args.message),
-  });
-  tools.register({
-    name: "submit_defect",
-    description: "向外部缺陷系统提交缺陷单（需审批）",
-    parameters: {
-      type: "object",
-      properties: { title: { type: "string" } },
-      required: ["title"],
-    },
-    permission: "approval",
-    handler: (args) => `defect created: ${args.title}`,
-  });
-
-  // 脚本化 mock：先调工具，再反思收尾
-  const provider = new MockProvider([
-    {
-      content: "先计算 2+3",
-      toolCalls: [{ id: "call_1", name: "calc_add", arguments: { a: 2, b: 3 } }],
-    },
-    {
-      content: "",
-      toolCalls: [{ id: "call_2", name: "echo", arguments: { message: "2+3=5" } }],
-    },
-    { content: "任务完成：2+3=5，已回显结果。所有工具调用均成功。" },
-  ]);
-
-  console.log("运行中……\n");
-  const report: RunReport = await runAgent({
-    task: "计算 2+3 并回显结果",
-    provider,
-    tools,
-    systemPrompt: "你是演示 Agent，按脚本调用工具并给出最终结论。",
-    limits: { maxSteps: 5, stepTimeoutMs: 5_000 },
-    onTrace: printTrace,
-  });
-
-  console.log("\n--- 最终报告 ---");
-  console.log(
-    JSON.stringify(
-      {
-        status: report.status,
-        stopReason: report.stopReason,
-        steps: report.steps,
-        usage: report.usage,
-        elapsedMs: report.elapsedMs,
-        reason: report.reason,
-        breakers: report.breakers,
-        finalText: report.finalText,
-        traceLength: report.trace.length,
-      },
-      null,
-      2,
-    ),
-  );
-
-  const ok =
-    report.status === "completed" &&
-    report.stopReason === "completed" &&
-    report.finalText.includes("2+3=5");
-  console.log(`\ndemo ${ok ? "通过：完整循环跑通" : "失败"}`);
-  process.exit(ok ? 0 : 1);
+  const out = await runDemo();
+  process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
 
-main().catch((e) => {
-  console.error("demo crashed:", e);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e: unknown) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

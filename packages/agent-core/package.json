@@ -1,8 +1,8 @@
 {
-  "name": "@qdesk/agent-core",
+  "name": "agent-core",
   "version": "0.1.0",
   "private": true,
-  "description": "QDesk 共享 Agent 运行时：Plan → Act → Observe → Reflect 统一循环",
+  "description": "QDesk 共享 Agent 运行时：createAgent 最小循环（plan → tool_call → tool_result → reflect），事件流严格遵循 docs/contracts/m1-event-contract.md",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -18,6 +18,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "demo": "tsx scripts/demo.ts"
+  },
+  "dependencies": {
+    "@qdesk/providers": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

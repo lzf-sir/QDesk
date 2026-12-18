@@ -1,0 +1,24 @@
+{
+  "name": "@qdesk/providers",
+  "version": "0.1.0",
+  "private": true,
+  "description": "QDesk Provider 层：Provider 接口 + MockProvider（确定性、离线）+ OpenAICompatibleProvider（QDESK_API_BASE/QDESK_API_KEY/QDESK_MODEL）",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.0.0"
+  }
+}
