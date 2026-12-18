@@ -86,12 +86,12 @@ interface DemoOutput {
 }
 
 /** 按契约逐项校验 { session, events }，把差异收集进 diffs（不抛错，便于一次看全） */
-function checkContractShape(doc: DemoOutput, label: string, diffs: string[]): void {
+function checkContractShape(doc: { session: object; events: DemoOutput['events'] }, label: string, diffs: string[]): void {
   const top = Object.keys(doc).sort().join();
   if (top !== 'events,session') diffs.push(`${label}: 顶层键应为 events,session，实际 ${top}`);
 
   // session
-  const s = doc.session;
+  const s = doc.session as Record<string, unknown>;
   const sKeys = Object.keys(s).sort().join();
   if (sKeys !== 'createdAt,id,status,title,workbench') {
     diffs.push(`${label}: session 键应为 createdAt,id,status,title,workbench，实际 ${sKeys}`);
