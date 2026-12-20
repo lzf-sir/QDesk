@@ -21,19 +21,36 @@
  */
 import Fastify, { type FastifyInstance } from "fastify";
 import { createAgent, type Budget, type Event, type ToolDef } from "agent-core";
+import type { Provider } from "@qdesk/providers";
 import {
   InMemorySessionStore,
   type AppendMessageInput,
   type SessionStore,
 } from "./store.js";
-import { envProviderFactory, type ProviderFactory } from "./provider.js";
-import { SYSTEM_PROMPTS, WORKBENCH_IDS, isWorkbenchId } from "./types.js";
+import {
+  createMockApiFlow,
+  createProviderFromEnv,
+  envProviderFactory,
+  type ProviderFactory,
+} from "./provider.js";
+import {
+  SYSTEM_PROMPTS,
+  WORKBENCH_IDS,
+  isWorkbenchId,
+  type WorkbenchId,
+} from "./types.js";
 import {
   createOrchestrator,
   parseTrigger,
   type OrchestratorBundle,
 } from "./orchestrator.js";
 import { createAssessor } from "./assessor.js";
+import { ApprovalRegistry } from "./approvals.js";
+import {
+  createApiTools,
+  createApiWorkbenchState,
+  type ApiWorkbenchState,
+} from "@qdesk/api-workbench";
 import { createStateLayer, type StateLayer } from "./state.js";
 import type { RunnerTaskKind } from "@qdesk/state";
 import { randomUUID } from "node:crypto";
@@ -91,6 +108,17 @@ export function finalTextOf(events: readonly Event[]): string {
 export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   const store = opts.store ?? new InMemorySessionStore();
   const providerFactory = opts.providerFactory ?? envProviderFactory;
+  /**
+   * provider 选择：注入了工厂就用工厂（测试可注入）；
+   * 否则——有 key 用真实接口；无 key 时，接口测试台走**真实工具链的 mock 剧本**
+   * （import_openapi → generate_cases → run_cases → get_report），
+   * 于是没有 key 也能完整跑一遍 M2 的链路。
+   */
+  const providerFor = (workbench: WorkbenchId): Provider => {
+    if (opts.providerFactory) return opts.providerFactory();
+    if (process.env.QDESK_API_KEY?.trim()) return createProviderFromEnv();
+    return workbench === "api" ? createMockApiFlow() : createProviderFromEnv();
+  };
   const ownsState = !opts.state;
   const state = opts.state ?? createStateLayer();
   const orchestrator =
@@ -101,9 +129,29 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     });
   const app = Fastify({ logger: opts.logger ?? false });
 
-  // 工具注册表：M1 尚未接入各工作台工具集（见 docs/workbenches.md §0.2 规划），
-  // 预留为按会话 workbench 构造的扩展点；内置 plan/reflect/report 由 agent-core 提供。
-  const toolsFor = (): ToolDef[] => [];
+  // 工具注册表：按工作台注册；接口测试台已接入真实工具（M2）。
+  // 会话状态（接口清单/用例/报告）按会话隔离。
+  const workbenchStates = new Map<string, ApiWorkbenchState>();
+  const stateFor = (sessionId: string): ApiWorkbenchState => {
+    let state = workbenchStates.get(sessionId);
+    if (!state) {
+      state = createApiWorkbenchState();
+      workbenchStates.set(sessionId, state);
+    }
+    return state;
+  };
+  const approvals = new ApprovalRegistry({ sink: orchestrator.log });
+
+  const toolsFor = (workbench: WorkbenchId, sessionId: string): ToolDef[] => {
+    if (workbench !== "api") return [];
+    return createApiTools({
+      state: stateFor(sessionId),
+      secrets: {},
+      approval: {
+        request: async (req) => approvals.request(req),
+      },
+    });
+  };
 
   // 容忍空 JSON 体：POST /orchestrator/flush 这类无请求体的操作不该被 415 拦下，
   // 顺带把畸形 JSON 的报错变成可读信息。
@@ -215,8 +263,8 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
         const agent = createAgent({
           workbench: session.workbench,
           systemPrompt: SYSTEM_PROMPTS[session.workbench],
-          tools: toolsFor(),
-          provider: providerFactory(),
+          tools: toolsFor(session.workbench, session.id),
+          provider: providerFor(session.workbench),
           budget: BUDGET,
         });
         events = [];
@@ -242,6 +290,28 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     },
   );
 
+  // ---- 人工确认（不可逆动作） ----
+
+  app.get<{ Params: { id: string } }>("/sessions/:id/approvals", async (req, reply) => {
+    const session = await store.get(req.params.id);
+    if (!session) return reply.code(404).send({ error: "session not found" });
+    return { approvals: approvals.list() };
+  });
+
+  app.post<{
+    Params: { id: string; approvalId: string };
+    Body: { decision?: unknown };
+  }>("/sessions/:id/approvals/:approvalId", async (req, reply) => {
+    const session = await store.get(req.params.id);
+    if (!session) return reply.code(404).send({ error: "session not found" });
+    const decision = req.body?.decision;
+    if (decision !== "approved" && decision !== "rejected") {
+      return reply.code(400).send({ error: 'decision must be "approved" or "rejected"' });
+    }
+    const ok = approvals.decide(req.params.approvalId, decision);
+    if (!ok) return reply.code(404).send({ error: "approval not found or already decided" });
+    return { approvalId: req.params.approvalId, decision };
+  });
   // ---- v2 编排面：事件驱动 ----
 
   app.post<{ Body: unknown }>("/triggers", async (req, reply) => {

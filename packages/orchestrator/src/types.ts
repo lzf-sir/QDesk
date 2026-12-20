@@ -175,8 +175,11 @@ export interface WorkerReport {
 export interface WorkerRuntime {
   readonly id: string;
   readonly workbench: Workbench;
-  /** 执行任务并汇报事实。实现必须自行处理超时与错误上报。 */
-  execute(ticket: Ticket, trigger: Trigger, mandate: Mandate): Promise<WorkerReport>;
+  /**
+   * 执行任务并汇报事实。实现必须自行处理超时与错误上报。
+   * mandate（授权票据）对不需要权限边界的 Worker 可以不接。
+   */
+  execute(ticket: Ticket, trigger: Trigger, mandate?: Mandate): Promise<WorkerReport>;
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +239,10 @@ export type OrchestratorEventType =
   | 'ticket_closed'
   | 'dispatched'
   | 'notify'
-  | 'watchdog';
+  | 'watchdog'
+  // —— 审批（生产环境等不可逆动作）——
+  | 'approval_requested'
+  | 'approval_decided';
 
 export interface OrchestratorEvent {
   /** 全局单调递增序号 */

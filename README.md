@@ -41,6 +41,7 @@ Worker 层（上下文隔离 · 完整工具 · 只向 Router 汇报）
 | 存算分离 | `packages/state`：SQLite 状态层（零依赖）+ 端侧守护进程（离线挂起/上线续做） | **已验证** |
 | Watchdog | `Watchdog` 检查集（无进展 / 原地打转 / 事件风暴 / 基础设施） | **已验证**（内核） |
 | 语义研判 | `createLlmAssessor`：LLM 判断是否值得开任务，输出不可解析则保守回落 | **已验证** |
+| M2 接口测试台 | `packages/test-core` + `packages/api-workbench`：导入→生成→执行→报告→归因 | **已验证** |
 | 收益度量 | `packages/evals`：批处理的单决定推理时间摊销基准 | **已验证** |
 | Inline & Spill + 链式召回 | `ContextAssembler` | **已验证** |
 
@@ -87,6 +88,8 @@ QDesk/
 │   ├── orchestrator/          # 编排内核（双层 + 事件驱动 + 语义研判）
 │   ├── state/                 # 状态层：SQLite 编排状态 + 守护进程任务队列
 │   ├── evals/                 # 评测与质量门禁
+│   ├── test-core/             # ★ 测试领域模型：接口清单、用例、断言、执行、报告
+│   ├── api-workbench/         # ★ 接口测试工作台：工具集 + Worker（失败归因）
 │   ├── providers/             # LLM 提供商适配
 │   ├── ui/                    # 共享 UI 组件
 │   ├── test-core/             # 测试领域模型（规划）
@@ -108,7 +111,7 @@ QDesk/
 | **M1.6** | **全双工运行时：background 工具、send/stopTask、v2 事件契约** | ✅ |
 | **M1.7** | **存算分离：SQLite 状态层 + 端侧执行守护进程（离线挂起/上线续做）** | ✅ |
 | **M1.8** | **评测门禁：批处理收益基准（单决定推理时间摊销）** | ✅ |
-| M2 | 接口测试台 MVP（导入 OpenAPI → 生成用例 → 执行断言 → 报告），跑在 Router/Worker 之上 | 规划 |
+| **M2** | **接口测试台 MVP：导入 OpenAPI → 确定性用例生成 → 执行断言 → 报告 → 失败归因（跑在 Router/Worker 之上）** | ✅ |
 | M2.5 | 事件接入：CI Webhook → Trigger → 自动开回归 Ticket；任务看板 UI | 规划 |
 | M3 | UI 自动化台 MVP + 端侧 Runner Daemon（Playwright 留在本地） | 规划 |
 | M4 | 功能测试台 MVP（三台共享 Thread 聚合） | 规划 |

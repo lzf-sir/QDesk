@@ -15,6 +15,7 @@
     "agent-core": "workspace:*",
     "orchestrator": "workspace:*",
     "@qdesk/state": "workspace:*",
+    "@qdesk/api-workbench": "workspace:*",
     "@qdesk/providers": "workspace:*",
     "fastify": "^5.6.0"
   },

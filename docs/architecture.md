@@ -63,7 +63,8 @@ QDesk/
 │   │                          #   Trigger/Thread/Ticket/Subscription/Mandate、
 │   │                          #   两级过滤、订阅直通、批处理、Inline&Spill、Watchdog
 │   ├── providers/             # LLM 提供商适配
-│   ├── test-core/             # 测试领域模型：用例、断言、报告（规划）
+│   ├── test-core/             # ★ 测试领域模型：接口清单、用例、断言、执行、报告
+│   ├── api-workbench/         # ★ 接口测试工作台：工具集 + Worker + 失败归因
 │   ├── ui-automation/         # Playwright 引擎封装（规划）
 │   ├── evals/                 # 评测与质量门禁（规划）
 │   └── ui/                    # 共享 UI 组件（含任务看板）
@@ -144,6 +145,8 @@ QDesk/
 ## 10. 里程碑
 
 见 README。**已验证**的部分：M1 骨架与 `agent-core` 循环、`providers`、`ui` 组件、`api` 会话面；
+**M2 已验证**：`test-core`（OpenAPI 解析 / 用例生成 / 断言引擎 / 执行 / 报告）与
+`api-workbench`（工具集 / Worker / 失败归因），生产环境人工确认通道；
 **v2 已验证**：编排内核（双层、事件驱动、两级过滤、订阅直通、批处理、LLM 研判、Inline&Spill、Watchdog 内核）、
 `agent-core` 全双工扩展、SQLite 状态层、端侧守护进程（离线挂起/上线续做）、任务看板 UI、批处理收益基准；
 **规划**：各工作台真实工具集、缺陷单对接、归因评测集、多租户。
