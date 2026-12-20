@@ -33,6 +33,10 @@ import {
   parseTrigger,
   type OrchestratorBundle,
 } from "./orchestrator.js";
+import { createAssessor } from "./assessor.js";
+import { createStateLayer, type StateLayer } from "./state.js";
+import type { RunnerTaskKind } from "@qdesk/state";
+import { randomUUID } from "node:crypto";
 
 export interface BuildServerOptions {
   /** 缺省 InMemorySessionStore（M1）。 */
@@ -43,6 +47,8 @@ export interface BuildServerOptions {
   logger?: boolean;
   /** 缺省创建默认编排内核（Router + 占位 Worker）；可注入替换。 */
   orchestrator?: OrchestratorBundle;
+  /** 状态层（存算分离）；缺省按 QDESK_STATE_DB 选择 SQLite 或内存。 */
+  state?: StateLayer;
 }
 
 interface SessionBody {
@@ -85,7 +91,14 @@ export function finalTextOf(events: readonly Event[]): string {
 export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   const store = opts.store ?? new InMemorySessionStore();
   const providerFactory = opts.providerFactory ?? envProviderFactory;
-  const orchestrator = opts.orchestrator ?? createOrchestrator();
+  const ownsState = !opts.state;
+  const state = opts.state ?? createStateLayer();
+  const orchestrator =
+    opts.orchestrator ??
+    createOrchestrator({
+      store: state.store,
+      assessor: createAssessor({ providerFactory }),
+    });
   const app = Fastify({ logger: opts.logger ?? false });
 
   // 工具注册表：M1 尚未接入各工作台工具集（见 docs/workbenches.md §0.2 规划），
@@ -304,6 +317,117 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
       reply.raw.end();
     });
     return reply;
+  });
+
+  // ---- 端侧执行守护进程（计算↔环境分离）----
+  //
+  // 守护进程只做三件事：登记/心跳、领任务、回报结果。
+  // 它不保存会话状态；重环境（浏览器/内网）留在它那一侧。
+
+  const runner = state.runner;
+  const runnerDisabled = {
+    error: "runner registry 未启用：设置 QDESK_STATE_DB 指向一个状态库文件",
+  };
+
+  app.post<{ Body: { id?: unknown; capabilities?: unknown; capacity?: unknown } }>(
+    "/runner/heartbeat",
+    async (req, reply) => {
+      if (!runner) return reply.code(503).send(runnerDisabled);
+      const id = req.body?.id;
+      if (typeof id !== "string" || id.trim().length === 0) {
+        return reply.code(400).send({ error: "id is required" });
+      }
+      const capabilities = Array.isArray(req.body?.capabilities)
+        ? (req.body.capabilities as unknown[]).filter(
+            (c): c is RunnerTaskKind => c === "playwright" || c === "http" || c === "shell",
+          )
+        : undefined;
+      const capacity = typeof req.body?.capacity === "number" ? req.body.capacity : undefined;
+      return { runner: runner.heartbeat(id, { capabilities, capacity }) };
+    },
+  );
+
+  app.get<{ Querystring: { runnerId?: string } }>("/runner/tasks/next", async (req, reply) => {
+    if (!runner) return reply.code(503).send(runnerDisabled);
+    const runnerId = req.query.runnerId;
+    if (!runnerId) return reply.code(400).send({ error: "runnerId is required" });
+    const task = runner.claimNext(runnerId);
+    if (!task) return reply.code(204).send();
+    return { task };
+  });
+
+  app.post<{
+    Body: {
+      id?: unknown;
+      kind?: unknown;
+      spec?: unknown;
+      env?: unknown;
+      timeoutMs?: unknown;
+      ticketId?: unknown;
+      threadId?: unknown;
+    };
+  }>("/runner/tasks", async (req, reply) => {
+    if (!runner) return reply.code(503).send(runnerDisabled);
+    const kind = req.body?.kind;
+    if (kind !== "playwright" && kind !== "http" && kind !== "shell") {
+      return reply.code(400).send({ error: "kind must be one of: playwright, http, shell" });
+    }
+    const spec =
+      typeof req.body?.spec === "object" && req.body.spec !== null
+        ? (req.body.spec as Record<string, unknown>)
+        : {};
+    const env =
+      typeof req.body?.env === "object" && req.body.env !== null
+        ? (req.body.env as Record<string, string>)
+        : {};
+    const task = runner.enqueue({
+      id: typeof req.body?.id === "string" ? req.body.id : `runt-${randomUUID()}`,
+      kind,
+      spec,
+      env,
+      timeoutMs: typeof req.body?.timeoutMs === "number" ? req.body.timeoutMs : undefined,
+      ticketId: typeof req.body?.ticketId === "string" ? req.body.ticketId : undefined,
+      threadId: typeof req.body?.threadId === "string" ? req.body.threadId : undefined,
+    });
+    return reply.code(201).send({ task });
+  });
+
+  app.post<{
+    Params: { id: string };
+    Body: { status?: unknown; summary?: unknown; artifacts?: unknown; facts?: unknown };
+  }>("/runner/tasks/:id/result", async (req, reply) => {
+    if (!runner) return reply.code(503).send(runnerDisabled);
+    const status = req.body?.status === "ok" ? "ok" : "error";
+    const summary = typeof req.body?.summary === "string" ? req.body.summary : "";
+    const artifacts = Array.isArray(req.body?.artifacts)
+      ? (req.body.artifacts as { kind: string; name: string; uri?: string; bytes?: number }[])
+      : undefined;
+    const facts = Array.isArray(req.body?.facts)
+      ? (req.body.facts as { statement: string; source: string }[])
+      : undefined;
+    const task =
+      status === "ok"
+        ? await runner.complete(req.params.id, { status: "ok", summary, artifacts, facts })
+        : await runner.fail(req.params.id, summary);
+    if (!task) return reply.code(404).send({ error: "task not found" });
+    return { task };
+  });
+
+  app.get("/runner/tasks", async () => ({ tasks: runner ? runner.listTasks() : [] }));
+  app.get("/runner/list", async () => ({ runners: runner ? runner.list() : [] }));
+  app.post("/runner/sweep", async () => (runner ? runner.sweep() : { suspended: 0, requeued: 0 }));
+
+  // 离线巡检：心跳超时 → 设备离线 → 其任务挂起；上线后自动续做
+  const sweepTimer = runner
+    ? setInterval(() => {
+        void runner.sweep();
+      }, 30_000)
+    : null;
+  sweepTimer?.unref?.();
+
+  app.addHook("onClose", async () => {
+    if (sweepTimer) clearInterval(sweepTimer);
+    if (ownsState) state.close();
   });
 
   return app;

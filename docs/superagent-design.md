@@ -267,6 +267,8 @@ v1 把推进 Agent Loop 的计算、需持久的会话状态、以及 Playwright
 - Agent Loop 做成**无状态**：可水平扩展、可重启、可替换
 - 会话 / Thread / Ticket / 订阅 / 报告 / 事件流 **入库**（M2 起 SQLite，规模化换 PostgreSQL + 事件表）
 - 连续性由存储保障 → 摆脱单机生命周期
+- **已验证**：`packages/state` 的 SQLite 状态层（零依赖，用 Node 内置 `node:sqlite`），
+  接口与内存版一致，换存储只改注入；服务重启不丢任务已实测。
 
 对 QDesk 的直接收益：**服务重启不丢任务**；事件流可回放；同一 Thread 可以在服务重启后由新 Worker 接手；评测可以拿历史事件流重放。
 
@@ -281,6 +283,10 @@ v1 把推进 Agent Loop 的计算、需持久的会话状态、以及 Playwright
 - **BYOM（Bring Your Own Machine）**：可接入用户日常开发机、CI 机器、托管沙箱
 
 **离线语义**：设备离线时任务**挂起**（不是失败），设备重新上线后由服务端自动续做——「挂起/续做」是任务状态机的一等公民。
+
+**已验证**：`packages/state` 的 `RunnerRegistry`（登记/心跳/领任务/回报/巡检）
++ `packages/state` 的 `RunnerDaemon`（协议实现）+ `tools/runner-daemon.ts`（参考守护进程）。
+实测：心跳超时 → 任务 `suspended`；设备重新心跳 → 自动回到 `queued` 续做。
 
 守护进程协议见 §5.3。
 
@@ -415,19 +421,26 @@ interface ToolDef {
 重状态环境留在本地，守护进程只做三件事：领任务、跑、回报。
 
 ```
-① 服务端 → 守护进程（拉取 / 长轮询）
+① 登记与心跳
+POST /runner/heartbeat { id, capabilities: ['playwright'|'http'|'shell'], capacity }
+  → { runner: { id, capabilities, capacity, lastSeenAt, online } }
+  → 服务端据此判定：心跳超时 → 设备离线 → 其租出的任务置为 suspended（挂起）
+
+② 服务端 → 守护进程（领任务）
 GET /runner/tasks/next?runnerId=<id>
-  → 200 { taskId, kind: 'playwright'|'http'|'shell', spec, env: {...}, timeoutMs }
-  → 204 无任务
+  → 200 { task: { id, kind, spec, env, timeoutMs, state:'leased', leaseUntil, ... } }
+  → 204 无任务（能力不匹配或并发槽位已满时也是 204）
 
-② 守护进程 → 服务端（结果 + 证据）
+③ 守护进程 → 服务端（回报结果 + 证据）
 POST /runner/tasks/:taskId/result
-  { status: 'ok'|'error', summary, artifacts: [{kind:'trace'|'screenshot'|'video'|'log', uri, bytes}], facts: [...] }
+  { status: 'ok'|'error', summary, artifacts: [{kind, name, uri, bytes}], facts: [...] }
+  → 任务状态 done/error；关联 Ticket 回写结论（ok→passed / error→blocked）
 
-③ 心跳与离线
-POST /runner/heartbeat { runnerId, capabilities, capacity }
-  → 服务端据此判定：设备离线 → 相关任务置为 suspended（挂起），上线后自动续做
+④ 离线巡检（服务端定时触发，也可手动 POST /runner/sweep）
+心跳超时 → 设备离线 → 其任务挂起；租约过期但设备在线 → 重新入队
 ```
+
+任务入队（Worker 侧）：`POST /runner/tasks { id?, kind, spec, env?, timeoutMs?, ticketId?, threadId? }`
 
 **约束**：
 - 守护进程**不保存会话状态**，只保存任务队列的一个游标
@@ -500,8 +513,10 @@ Super-agent 原文自陈的三点，QDesk 同样成立，必须写进决策记�
 
 | 阶段 | 目标 | 交付物 | 对应 Super-agent 模块 |
 |---|---|---|---|
-| **M1.5 编排内核** | 把双层架构与事件驱动落到代码 | `packages/orchestrator`：领域模型、事件总线、两级过滤、Router（订阅直通 + 批处理）、Inline&Spill 上下文、Watchdog 骨架、渠道裁剪器 | 4.1 / 4.2 / 4.5 |
+| **M1.5 编排内核** | 把双层架构与事件驱动落到代码 | `packages/orchestrator`：领域模型、事件总线、两级过滤、Router（订阅直通 + 批处理）、Inline&Spill 上下文、Watchdog、渠道裁剪器、LLM 语义研判器 | 4.1 / 4.2 / 4.5 |
 | **M1.6 全双工运行时** | 长任务后台化 | `agent-core` 支持 `background` 工具、`send()`、`stopTask()`；事件契约 v2 | 4.3 |
+| **M1.7 存算分离** | 状态入库 + 环境分离 | `packages/state`：SQLite 状态层（零依赖）、`RunnerRegistry`（离线挂起/上线续做）、`RunnerDaemon` 协议、`tools/runner-daemon.ts` 参考实现 | 4.4 |
+| **M1.8 评测门禁** | 把「收益是多少」变成可复现的数 | `packages/evals`：Router 批处理的单决定推理时间摊销基准 | — |
 | **M2 接口测试台 MVP** | 最易先闭环的一条线 | 导入 OpenAPI → 生成用例 → 执行断言 → 报告，**跑在 Router/Worker 之上** | — |
 | **M2.5 事件接入** | 主动起来 | CI Webhook → Trigger → Fast/Slow Path → 自动开回归 Ticket；看板 UI | 4.2 |
 | **M3 UI 自动化台 MVP** | 重环境分离 | 端侧 Runner Daemon 协议 + 守护进程 + Playwright 执行 + trace 证据链 | 4.4 |
@@ -537,3 +552,53 @@ Super-agent 原文自陈的三点，QDesk 同样成立，必须写进决策记�
 > 路径说明：批处理端点用 `/orchestrator/flush` 而不是 `/threads/flush`——后者会被 `/threads/:id`
 > 抢先匹配。批处理端点同时接受 GET：无请求体的 POST 会被 Fastify 判 415（无 Content-Type），
 > 而这个动作本身就是「立刻处理积压」。
+---
+
+## 11. 验证与度量（截至本次交付）
+
+设计稿里写明：「每期的验收标准：必须能指出 Super-agent 的哪个机制被验证了、收益是多少」。
+下面是**已实测**的部分。
+
+### 11.1 机制验证
+
+| Super-agent 机制 | 验证方式 | 结果 |
+|---|---|---|
+| 双层架构（Router 只分派） | `packages/orchestrator` 测试：Router 不注册执行工具，Worker 汇报结论 | ✅ |
+| 事件驱动 · 两级过滤 | Fast Path 滤噪（白名单/类型/机器人/幂等）→ Slow Path 语义研判 | ✅ |
+| 订阅直通 | 测试断言：直通路径**不调用语义层**（省掉最贵的推理） | ✅ |
+| 批处理 | 积压事件合并成**一次**研判调用（测试断言调用次数 = 1） | ✅ |
+| 面向人的交互（全双工） | `agent-core`：长任务后台化、`send()` 注入新指令、`stopTask()` 终止 | ✅ |
+| 多信道带宽匹配 | IM ≤100 词由 `trimForChannel` 代码级强制（CJK 按词计） | ✅ |
+| 存算分离 · 计算↔状态 | SQLite 状态层；**服务重启后 Thread 与 Ticket 仍在**（实测） | ✅ |
+| 存算分离 · 计算↔环境 | 守护进程协议；**实测**：心跳超时 → 任务挂起 → 重新上线 → 自动续做 | ✅ |
+| Watchdog | 检查集：无进展 / 原地打转 / 事件风暴 / 基础设施故障 | ✅ 内核 |
+| Inline & Spill + 链式召回 | 上下文预算与引用图回溯测试 | ✅ |
+
+### 11.2 批处理的收益（`pnpm --filter @qdesk/evals bench`）
+
+复现 Super-agent §5.2 的那个实验，**跑我们自己的实现**：
+
+| 批大小 | 单次研判耗时 | 单决定分摊推理时间 | 相对 batch=1 改善 |
+|---|---|---|---|
+| 1 | 1124 ms | 1124.0 ms | 0% |
+| 4 | 1492 ms | 373.0 ms | 67% |
+| 8 | 1968 ms | 246.0 ms | 78% |
+| 16 | 2930 ms | 183.1 ms | 84% |
+| 40 | 5813 ms | 145.3 ms | 87% |
+
+对照原文（batch 1.0→2.8，单决定 6.4s→1.6s，↓75%）：**形状一致**——单次请求耗时的增长慢于批大小，
+所以摊到每个决定上的推理时间随积压下降。
+
+⚠️ **这条数据的边界**：延迟模型是合成的（prefill 随批大小线性增长但并行，decode 与批大小无关），
+衡量的是**调度与批处理能力**，不是模型质量；真实数值要用真实 provider 重测。
+这正是原文自己声明的局限（原文实验用「只消耗时间的工具」代替真实编码）。
+
+### 11.3 尚未验证（诚实清单）
+
+| 项 | 状态 | 需要什么 |
+|---|---|---|
+| 真实 provider 下的批处理收益 | 未测 | 需要真实 API key 与真实工作负载 |
+| 路由质量（分派是否正确） | 未测 | 需要真实事件集 + 人工标注的「正确分派」基准 |
+| CI 失败归因准确率 | 未测 | 需要归因评测集（QDesk 特有的难题，见 §8.6） |
+| 端到端延迟（触发 → 结论） | 未测 | 需要真实 CI 与被测环境 |
+| token 成本对比 | 未测 | 需要真实 provider 的用量统计 |

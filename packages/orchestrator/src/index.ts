@@ -34,6 +34,16 @@ export type {
 export { IM_WORD_LIMIT, WORKBENCHES } from './types.js';
 
 export {
+  buildPrompt,
+  createLlmAssessor,
+  normalizeVerdict,
+  parseVerdicts,
+  type JudgeFn,
+  type JudgePrompt,
+  type LlmAssessorOptions,
+} from './llmAssessor.js';
+
+export {
   DEFAULT_GATE_CONTEXT,
   Gate,
   createRuleBasedAssessor,

@@ -13,7 +13,9 @@ import {
   Router,
   createRuleBasedAssessor,
   type Assessor,
+  type EventSink,
   type GateContext,
+  type OrchestratorStore,
   type Ticket,
   type Trigger,
   type WorkerReport,
@@ -23,7 +25,7 @@ import {
 
 export interface OrchestratorBundle {
   router: Router;
-  store: InMemoryOrchestratorStore;
+  store: OrchestratorStore;
   log: EventLog;
   workers: WorkerRuntime[];
 }
@@ -68,11 +70,15 @@ export interface CreateOrchestratorOptions {
   workers?: WorkerRuntime[];
   assessor?: Assessor;
   gateContext?: GateContext;
+  /** 状态层（存算分离）：缺省内存实现 */
+  store?: OrchestratorStore;
+  /** 编排事件出口（缺省内部 EventLog） */
+  sink?: EventSink;
 }
 
 export function createOrchestrator(opts: CreateOrchestratorOptions = {}): OrchestratorBundle {
-  const store = new InMemoryOrchestratorStore();
-  const log = new EventLog();
+  const store = opts.store ?? new InMemoryOrchestratorStore();
+  const log = opts.sink instanceof EventLog ? opts.sink : new EventLog();
   const workers = opts.workers ?? [createPlaceholderWorker()];
   const router = new Router({
     store,

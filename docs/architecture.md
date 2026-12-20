@@ -57,6 +57,8 @@ QDesk/
 ├── packages/
 │   ├── agent-core/            # 共享 Agent 循环：规划-工具-观察-反思
 │   │                          #   v2 扩展：background 工具 / send / stopTask（全双工）
+│   ├── state/                 # ★ 状态层（存算分离）：SQLite 编排状态 + 守护进程任务队列
+│   ├── evals/                 # ★ 评测：架构收益度量（批处理摊销）、质量回归
 │   ├── orchestrator/          # ★ 编排内核：Router + Worker 双层、事件驱动
 │   │                          #   Trigger/Thread/Ticket/Subscription/Mandate、
 │   │                          #   两级过滤、订阅直通、批处理、Inline&Spill、Watchdog
@@ -65,8 +67,10 @@ QDesk/
 │   ├── ui-automation/         # Playwright 引擎封装（规划）
 │   ├── evals/                 # 评测与质量门禁（规划）
 │   └── ui/                    # 共享 UI 组件（含任务看板）
+├── tools/
+│   └── runner-daemon.ts       # ★ 端侧执行守护进程参考实现（跑在用户机器上）
 └── services/
-    └── api/                   # Fastify：会话面 + v2 编排面（/triggers、/threads、/events）
+    └── api/                   # Fastify：会话面 + v2 编排面（/triggers、/threads、/events、/runner/*）
 ```
 
 ## 4. Agent 循环与全双工
@@ -101,6 +105,9 @@ QDesk/
 - 长期：按项目沉淀测试资产与事实（用例版本、环境配置说明、历史失败），带来源与时间戳。
 - 上下文预算：超限时先摘要、再裁剪，最后才拒绝，避免静默丢失。
 - **v2**：Inline & Spill（窗内近期 / 窗外留引用）+ 链式召回（按 ID 逐跳找回历史）。**已验证内核**（`orchestrator` `ContextAssembler`）
+- **持久化**：SQLite 状态层（`packages/state`，零依赖用 `node:sqlite`）；服务重启不丢任务。**已验证**
+- **重环境执行**：端侧守护进程（`RunnerRegistry` + `RunnerDaemon` + `tools/runner-daemon.ts`）；
+  设备离线 → 任务挂起 → 上线自动续做。**已验证**
 
 ## 7. 工具与技能
 
@@ -137,5 +144,6 @@ QDesk/
 ## 10. 里程碑
 
 见 README。**已验证**的部分：M1 骨架与 `agent-core` 循环、`providers`、`ui` 组件、`api` 会话面；
-**v2 已验证**：编排内核（双层、事件驱动、两级过滤、订阅直通、批处理、Inline&Spill、Watchdog 内核）
-与 `agent-core` 全双工扩展；**规划**：工作台工具集、状态入库、端侧守护进程、看板 UI、评测门禁。
+**v2 已验证**：编排内核（双层、事件驱动、两级过滤、订阅直通、批处理、LLM 研判、Inline&Spill、Watchdog 内核）、
+`agent-core` 全双工扩展、SQLite 状态层、端侧守护进程（离线挂起/上线续做）、任务看板 UI、批处理收益基准；
+**规划**：各工作台真实工具集、缺陷单对接、归因评测集、多租户。

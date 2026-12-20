@@ -1,0 +1,31 @@
+{
+  "name": "@qdesk/evals",
+  "version": "0.1.0",
+  "private": true,
+  "description": "QDesk 评测与质量门禁：架构收益度量（Router 批处理的单决定推理时间摊销）、任务质量回归",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "bench": "tsx src/bench.ts"
+  },
+  "dependencies": {
+    "orchestrator": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.0.0"
+  }
+}

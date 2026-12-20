@@ -38,8 +38,10 @@ Worker 层（上下文隔离 · 完整工具 · 只向 Router 汇报）
 | 事件驱动 | `POST /triggers` → Fast/Slow Path → 订阅直通 → 批处理 | **已验证** |
 | 面向人的交互（全双工） | `agent-core` 的 `background` 工具 / `send()` / `stopTask()` | **已验证** |
 | 多信道带宽匹配 | `trimForChannel`（IM ≤100 词，代码级强制） | **已验证** |
-| 存算分离 | 状态层接口（内存实现 → DB）、端侧守护进程协议 | 协议**已定**，实现**规划** |
+| 存算分离 | `packages/state`：SQLite 状态层（零依赖）+ 端侧守护进程（离线挂起/上线续做） | **已验证** |
 | Watchdog | `Watchdog` 检查集（无进展 / 原地打转 / 事件风暴 / 基础设施） | **已验证**（内核） |
+| 语义研判 | `createLlmAssessor`：LLM 判断是否值得开任务，输出不可解析则保守回落 | **已验证** |
+| 收益度量 | `packages/evals`：批处理的单决定推理时间摊销基准 | **已验证** |
 | Inline & Spill + 链式召回 | `ContextAssembler` | **已验证** |
 
 ## 三大工作台与配套功能
@@ -82,14 +84,18 @@ QDesk/
 │   └── desktop/               # Electron 桌面端（规划）
 ├── packages/
 │   ├── agent-core/            # 共享 Agent 循环（含全双工扩展）
-│   ├── orchestrator/          # 编排内核（双层 + 事件驱动）
+│   ├── orchestrator/          # 编排内核（双层 + 事件驱动 + 语义研判）
+│   ├── state/                 # 状态层：SQLite 编排状态 + 守护进程任务队列
+│   ├── evals/                 # 评测与质量门禁
 │   ├── providers/             # LLM 提供商适配
 │   ├── ui/                    # 共享 UI 组件
 │   ├── test-core/             # 测试领域模型（规划）
 │   ├── ui-automation/         # Playwright 引擎封装（规划）
 │   └── evals/                 # 评测与门禁（规划）
+├── tools/
+│   └── runner-daemon.ts       # 端侧执行守护进程参考实现（跑在用户机器上）
 └── services/
-    └── api/                   # Fastify：会话面 + 编排面
+    └── api/                   # Fastify：会话面 + 编排面 + 守护进程协议
 ```
 
 ## 里程碑
@@ -100,6 +106,8 @@ QDesk/
 | M1 | Codex 风格界面骨架 + `agent-core` 最小循环 + provider + API 会话面 | ✅ |
 | **M1.5** | **编排内核：双层架构、事件驱动、两级过滤、订阅直通、批处理、Inline&Spill、Watchdog** | ✅ |
 | **M1.6** | **全双工运行时：background 工具、send/stopTask、v2 事件契约** | ✅ |
+| **M1.7** | **存算分离：SQLite 状态层 + 端侧执行守护进程（离线挂起/上线续做）** | ✅ |
+| **M1.8** | **评测门禁：批处理收益基准（单决定推理时间摊销）** | ✅ |
 | M2 | 接口测试台 MVP（导入 OpenAPI → 生成用例 → 执行断言 → 报告），跑在 Router/Worker 之上 | 规划 |
 | M2.5 | 事件接入：CI Webhook → Trigger → 自动开回归 Ticket；任务看板 UI | 规划 |
 | M3 | UI 自动化台 MVP + 端侧 Runner Daemon（Playwright 留在本地） | 规划 |
@@ -120,6 +128,17 @@ pnpm --filter agent-core test
 ```
 
 服务启动：`pnpm --filter @qdesk/api dev`（默认走 mock provider，无需 key）。
+
+```bash
+# 启用持久化状态层（SQLite）与守护进程协议
+QDESK_STATE_DB=./.qdesk-state.db pnpm --filter @qdesk/api dev
+
+# 在另一台机器（你的开发机）上跑端侧执行守护进程
+QDESK_RUNNER_ID=my-laptop QDESK_RUNNER_CAPABILITIES=playwright pnpm daemon
+
+# 跑架构收益基准
+pnpm --filter @qdesk/evals bench
+```
 
 ## 许可证
 

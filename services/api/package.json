@@ -14,6 +14,7 @@
   "dependencies": {
     "agent-core": "workspace:*",
     "orchestrator": "workspace:*",
+    "@qdesk/state": "workspace:*",
     "@qdesk/providers": "workspace:*",
     "fastify": "^5.6.0"
   },
