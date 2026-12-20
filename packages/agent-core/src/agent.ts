@@ -168,15 +168,28 @@ export interface CreateAgentDeps {
   budget: Budget;
 }
 
+/** 全双工邮箱里的一条待处理输入 */
+type InboxItem =
+  | { kind: 'user'; text: string }
+  | { kind: 'task'; callId: string; tool: string; handle: string; status: 'ok' | 'error'; text: string }
+  | { kind: 'stopped'; callId: string; tool: string; handle: string; reason: string };
+
 /**
- * 契约最小 API（docs/contracts/m1-event-contract.md）：
- * createAgent(deps) → { run(task): AsyncIterable<Event>, abort(): void }
+ * 契约 API（docs/contracts/m1-event-contract.md v1，v2 扩展）：
+ * createAgent(deps) → { run(task), send(text), stopTask(handle), isRunning(), abort() }
  *
  * 循环：规划(plan) → 工具调用(tool_call) → 观察(tool_result) → 反思(reflect)，
  * 以 report 事件或熔断 error 事件收束。事件 seq 从 1 单调递增。
+ *
+ * v2 全双工扩展：
+ * - 带 `background` 的工具走 start/stop 异步路径，循环不等待，结果异步回流；
+ * - 运行中可用 `send()` 注入新指令（前台不阻塞），可 `stopTask()` 终止长任务。
  */
 export function createAgent(deps: CreateAgentDeps): {
   run(task: string): AsyncIterable<Event>;
+  send(text: string): boolean;
+  stopTask(handle: string): Promise<void>;
+  isRunning(): boolean;
   abort(): void;
 } {
   const { systemPrompt, tools, provider, budget } = deps;
@@ -193,11 +206,55 @@ export function createAgent(deps: CreateAgentDeps): {
 
   let aborted = false;
   let activeAbort: (() => void) | null = null;
+  let running = false;
+
+  // —— 全双工：邮箱与后台任务表（跨 run 共享，供 send/stopTask 使用）——
+  const inbox: InboxItem[] = [];
+  let waiter: (() => void) | null = null;
+  const push = (item: InboxItem): void => {
+    inbox.push(item);
+    waiter?.();
+    waiter = null;
+  };
+
+  /** 后台长任务登记表：handle → 任务（stopTask 据此取工具句柄） */
+  const backgroundTasks = new Map<string, { callId: string; tool: ToolDef; handle: string }>();
 
   const abort = (): void => {
     aborted = true;
     activeAbort?.();
+    waiter?.();
+    waiter = null;
   };
+
+  /** 运行中注入新指令（前台全双工）。未运行或内容为空时返回 false */
+  const send = (text: string): boolean => {
+    if (!running || typeof text !== 'string' || text.trim().length === 0) return false;
+    push({ kind: 'user', text });
+    return true;
+  };
+
+  /** 终止某个后台长任务 */
+  const stopTask = async (handle: string): Promise<void> => {
+    const task = backgroundTasks.get(handle);
+    if (!task) return;
+    // 先摘除登记，避免 done 回调重复投递结果
+    backgroundTasks.delete(handle);
+    try {
+      await task.tool.background?.stop({ handle });
+    } catch {
+      /* 停止失败不拖垮运行 */
+    }
+    push({
+      kind: 'stopped',
+      callId: task.callId,
+      tool: task.tool.name,
+      handle,
+      reason: '用户终止',
+    });
+  };
+
+  const isRunning = (): boolean => running;
 
   async function* run(task: string): AsyncIterable<Event> {
     if (aborted) return;
@@ -252,6 +309,62 @@ export function createAgent(deps: CreateAgentDeps): {
       ...tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
     ];
 
+    // -------------------------------------------------------------------------
+    // 全双工：邮箱消费
+    // -------------------------------------------------------------------------
+
+    /** 把邮箱里的输入转成事件并回灌进对话上下文 */
+    function* drainInbox(): Generator<Event> {
+      for (const item of inbox.splice(0)) {
+        if (item.kind === 'user') {
+          yield makeEvent('message', { role: 'user', text: item.text });
+          messages.push({ role: 'user', content: item.text });
+        } else if (item.kind === 'task') {
+          yield makeEvent('task_result', {
+            callId: item.callId,
+            tool: item.tool,
+            handle: item.handle,
+            status: item.status,
+            resultSummary: item.text,
+          });
+          messages.push({ role: 'tool', content: item.text, toolCallId: item.callId });
+        } else {
+          yield makeEvent('task_stopped', {
+            callId: item.callId,
+            tool: item.tool,
+            handle: item.handle,
+            reason: item.reason,
+          });
+        }
+      }
+    }
+
+    /** 等到「有任意输入」为止（后台任务完成 / 用户新指令） */
+    async function* waitForAny(): AsyncGenerator<Event> {
+      while (inbox.length === 0) {
+        await new Promise<void>((resolve) => {
+          waiter = resolve;
+        });
+        if (aborted) return;
+      }
+      yield* drainInbox();
+    }
+
+    /** 等到所有后台任务收束为止 */
+    async function* waitForAllTasks(): AsyncGenerator<Event> {
+      while (backgroundTasks.size > 0) {
+        if (inbox.length === 0) {
+          await new Promise<void>((resolve) => {
+            waiter = resolve;
+          });
+          if (aborted) return;
+          continue;
+        }
+        yield* drainInbox();
+      }
+      yield* drainInbox();
+    }
+
     /** 工具执行：有界重试 1 次；仍失败抛 ToolFailedError（调用方转 error 事件） */
     const executeHandler = async (tool: ToolDef, args: object): Promise<string> => {
       let lastErr: unknown;
@@ -269,6 +382,7 @@ export function createAgent(deps: CreateAgentDeps): {
       throw new ToolFailedError('TOOL_FAILED', errMsg(lastErr));
     };
 
+    running = true;
     try {
       yield makeEvent('message', { role: 'user', text: task });
 
@@ -278,6 +392,11 @@ export function createAgent(deps: CreateAgentDeps): {
           throw new BreakerError('MAX_STEPS', `超过步数上限 maxSteps=${budget.maxSteps}`);
         }
         guards.stepDeadline = Date.now() + budget.stepTimeoutMs;
+
+        // 先投递已到达的外部输入（后台任务结果 / 用户新指令），再决策
+        if (inbox.length > 0) {
+          yield* drainInbox();
+        }
 
         // ① 规划/决策：provider 一轮响应
         let resp: ProviderResponse;
@@ -304,7 +423,13 @@ export function createAgent(deps: CreateAgentDeps): {
 
         const calls = resp.toolCalls ?? [];
         if (calls.length === 0) {
-          // provider 未再请求工具：以 assistant message 收束（自然结束）
+          // provider 未再请求工具
+          if (backgroundTasks.size > 0) {
+            // 还有后台任务在跑：等待其结果或用户新指令（前台不阻塞）
+            yield* waitForAny();
+            continue;
+          }
+          // 以 assistant message 收束（自然结束）
           if (resp.text && resp.text.length > 0) {
             yield makeEvent('message', { role: 'assistant', text: resp.text });
           }
@@ -313,6 +438,8 @@ export function createAgent(deps: CreateAgentDeps): {
         messages.push({ role: 'assistant', content: resp.text ?? '', toolCalls: calls });
 
         let reported = false;
+        let deferredReport: { summary: string; metrics: unknown[]; artifacts: unknown[] } | null = null;
+
         for (const call of calls) {
           if (aborted) return;
           const callId = call.id && call.id.length > 0 ? call.id : nextCallId();
@@ -348,6 +475,15 @@ export function createAgent(deps: CreateAgentDeps): {
             }
             const metrics = (args as { metrics?: unknown }).metrics;
             const artifacts = (args as { artifacts?: unknown }).artifacts;
+            if (backgroundTasks.size > 0) {
+              // 还有未完成的后台任务：报告延后到任务收束之后，保证结论不是半截
+              deferredReport = {
+                summary,
+                metrics: Array.isArray(metrics) ? metrics : [],
+                artifacts: Array.isArray(artifacts) ? artifacts : [],
+              };
+              break;
+            }
             yield makeEvent('report', {
               summary,
               metrics: Array.isArray(metrics) ? metrics : [],
@@ -365,6 +501,46 @@ export function createAgent(deps: CreateAgentDeps): {
             // TODO M5：真实审批交互（等待用户批准/拒绝；拒绝时发 status:'rejected' 并中止）。
             // M1 简化：发出 pending 后默认记为 approved 继续执行。
             yield makeEvent('approval_request', { approvalId, action: tool.name, risk: 'high', status: 'approved' });
+          }
+
+          // —— 后台长任务：立即返回 handle，循环不等待 ——
+          if (tool && tool.background) {
+            yield makeEvent('tool_call', {
+              callId,
+              tool: call.name,
+              args,
+              status: 'running',
+              mode: 'background',
+            });
+
+            let started: { handle: string; done: Promise<string> };
+            try {
+              started = await guard(guards, abortPromise, () =>
+                Promise.resolve().then(() => tool.background!.start(args)),
+              );
+            } catch (e) {
+              if (e instanceof BreakerError || e instanceof AbortError) throw e;
+              const m = sanitizeMessage(errMsg(e));
+              yield makeEvent('tool_result', { callId, tool: call.name, status: 'error', resultSummary: m });
+              yield makeEvent('error', { code: 'TOOL_FAILED', message: m, retryable: false });
+              return;
+            }
+
+            const handle = started.handle;
+            backgroundTasks.set(handle, { callId, tool, handle });
+            yield makeEvent('task_started', { callId, tool: call.name, handle });
+            messages.push({
+              role: 'tool',
+              content: `任务已后台启动（handle=${handle}），完成后结果将异步送达`,
+              toolCallId: callId,
+            });
+
+            // 后台兑现：结果异步回流为 task_result 事件
+            void Promise.resolve(started.done).then(
+              (result) => finishBackground(handle, callId, call.name, 'ok', String(result)),
+              (err) => finishBackground(handle, callId, call.name, 'error', sanitizeMessage(errMsg(err))),
+            );
+            continue;
           }
 
           yield makeEvent('tool_call', { callId, tool: call.name, args, status: 'running' });
@@ -392,6 +568,16 @@ export function createAgent(deps: CreateAgentDeps): {
           messages.push({ role: 'tool', content: result, toolCallId: callId });
         }
 
+        if (deferredReport) {
+          // 等后台任务收束后再给结论，避免半截报告
+          yield* waitForAllTasks();
+          yield makeEvent('report', {
+            summary: deferredReport.summary,
+            metrics: deferredReport.metrics,
+            artifacts: deferredReport.artifacts,
+          });
+          return;
+        }
         if (reported) return;
         steps += 1;
       }
@@ -408,9 +594,22 @@ export function createAgent(deps: CreateAgentDeps): {
       }
       yield makeEvent('error', { code: 'INTERNAL', message: sanitizeMessage(errMsg(err)), retryable: false });
     } finally {
+      running = false;
       if (activeAbort === abortReject) activeAbort = null;
     }
   }
 
-  return { run, abort };
+  /** 后台任务兑现：登记已消失（被 stopTask 摘除）时不再重复投递 */
+  function finishBackground(
+    handle: string,
+    callId: string,
+    tool: string,
+    status: 'ok' | 'error',
+    text: string,
+  ): void {
+    if (!backgroundTasks.delete(handle)) return;
+    push({ kind: 'task', callId, tool, handle, status, text });
+  }
+
+  return { run, send, stopTask, isRunning, abort };
 }

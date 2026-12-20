@@ -1,81 +1,125 @@
 # QDesk
 
-**测试工作台** —— 类 Codex 的测试 Agent 平台：三大工作台各自是一个独立 Agent，界面设计完全参考 Codex。
+**测试工作台** —— 类 Codex 的测试 Agent 平台：下达测试任务（或环境事件自动触发）→ 规划 → 调用测试工具执行 → 观察 → 反思补全 → 产出报告，过程可观察、可中断、可回滚。
 
-> 状态：M0 已完成骨架，当前处于设计阶段。本文档中的结构、技术栈与功能均为**规划**，尚未经实现验证。
+> 状态：**M1 已完成，v2 架构已落地内核**。v2 采用 Super-agent（DeepSeek Harness）的双层架构重写；设计主文档见 [docs/superagent-design.md](docs/superagent-design.md)，架构总纲见 [docs/architecture.md](docs/architecture.md)。
+> 本文档中标注「已验证」的部分有测试覆盖，标注「规划」的部分尚未实现。
 
 ## 定位
 
-- 类 Codex 的测试 Agent：下达测试任务 → 规划 → 调用测试工具执行 → 观察 → 反思补全 → 产出报告，过程可观察、可中断、可回滚
-- **三大工作台，每台一个 Agent**（共享同一 agent-core 运行时，差异在提示词、技能与工具集）：
+- 类 Codex 的测试 Agent 平台
+- **三大工作台，每台一族 Worker**（共享同一 `agent-core` 运行时与 `orchestrator` 编排内核，差异在提示词、技能与工具集）：
   1. **功能测试** — 需求导入、测试点提取、用例设计、探索式测试、缺陷报告
   2. **接口测试** — 定义导入、用例生成、自动执行、断言与编排
   3. **UI 自动化测试** — 自然语言生成 Playwright、选择器自愈、回归与证据链
-- 界面完全参考 Codex：会话侧栏、对话时间线、计划步骤、工具调用卡片、变更/产物 diff 审查、审批确认（产品范式已对照 openai.com/codex 官方页面核对）
+- 界面完全参考 Codex：会话侧栏、对话时间线、计划步骤、工具调用卡片、变更/产物 diff 审查、审批确认
+
+## v2 架构：Super-agent 双层架构
+
+> 用户面对的不再是三个工作台会话列表，而是**一个测试调度官**。Session 降级为实现细节。
+
+```
+人类（目标设定 + 结果验收）
+   ↕ 汇报（IM ≤100 词 / 看板完整 / 邮件高密度）
+事件源 Trigger：CI │ PR/评论 │ 需求文档 │ OpenAPI │ 定时 │ IM │ 人工 │ 缺陷回流
+   ↓ 两级过滤：Fast Path（程序层滤噪）→ Slow Path（LLM 研判）
+Router 层（常驻 · 全局序点 · 只分派不执行 · 批处理 · 订阅直通）
+   ↓ 分派（Ticket + Mandate 授权票据）
+Worker 层（上下文隔离 · 完整工具 · 只向 Router 汇报）
+   Worker-F 功能测试 │ Worker-A 接口测试 │ Worker-U UI 自动化
+   ↓
+横切：状态入库（存算分离）· 端侧执行守护进程 BYOM（计算↔环境）· Watchdog 自愈
+      Inline & Spill 上下文 + 链式召回
+```
+
+| Super-agent 模块 | QDesk 落法 | 状态 |
+|---|---|---|
+| 双层架构 Router + Worker | `packages/orchestrator` 的 `Router`；三台 = Worker 族 | **已验证** |
+| 事件驱动 | `POST /triggers` → Fast/Slow Path → 订阅直通 → 批处理 | **已验证** |
+| 面向人的交互（全双工） | `agent-core` 的 `background` 工具 / `send()` / `stopTask()` | **已验证** |
+| 多信道带宽匹配 | `trimForChannel`（IM ≤100 词，代码级强制） | **已验证** |
+| 存算分离 | 状态层接口（内存实现 → DB）、端侧守护进程协议 | 协议**已定**，实现**规划** |
+| Watchdog | `Watchdog` 检查集（无进展 / 原地打转 / 事件风暴 / 基础设施） | **已验证**（内核） |
+| Inline & Spill + 链式召回 | `ContextAssembler` | **已验证** |
 
 ## 三大工作台与配套功能
 
 完整设计见 [docs/workbenches.md](docs/workbenches.md)，摘要：
 
-| 工作台 | Agent 目标 | 核心配套功能 |
+| 工作台 | Worker 族 | 核心配套功能 |
 |---|---|---|
-| 功能测试 | 需求 → 用例 → 缺陷 | 需求导入与测试点提取、用例生成/评审/版本、探索式章程、执行看板、缺陷报告 |
-| 接口测试 | 定义 → 用例 → 执行报告 | OpenAPI/Postman/HAR 导入、参数与异常用例、断言引擎、环境变量、链式编排、Mock、CI |
-| UI 自动化 | 页面流 → 可维护脚本 | NL→Playwright、选择器自愈、Page Object、多浏览器矩阵、trace/截图、失败归因 |
+| 功能测试 | `wk-functional-*` | 需求导入与测试点提取、用例生成/评审/版本、探索式章程、执行看板、缺陷报告 |
+| 接口测试 | `wk-api-*` | OpenAPI/Postman/HAR 导入、参数与异常用例、断言引擎、环境变量、链式编排、Mock、CI |
+| UI 自动化 | `wk-ui-*` | NL→Playwright、选择器自愈、Page Object、多浏览器矩阵、trace/截图、失败归因 |
 
-## 技术栈（规划）
+## 技术栈
 
 | 层 | 选型 | 负责 |
 |---|---|---|
 | 语言/仓库 | TypeScript monorepo（pnpm workspaces） | 全员 |
 | 桌面客户端 | Electron + React | Aero |
-| Web 界面 | React（Codex 风格布局） | Pixel |
-| 服务端 | Node.js（Fastify）API | Forge |
-| Agent 核心 | `packages/agent-core`（三台共享循环） | Loop |
+| Web 界面 | React（Codex 风格布局 + 任务看板） | Pixel |
+| 服务端 | Node.js（Fastify）API：会话面 + 编排面 | Forge |
+| 编排内核 | `packages/orchestrator`（Router/Worker/事件驱动） | Loop + Forge |
+| Agent 核心 | `packages/agent-core`（共享循环 + 全双工扩展） | Loop |
 | 模型接入 | `packages/providers`（多 LLM 提供商适配） | Loop |
 | 测试领域模型 | `packages/test-core`（用例、断言、报告） | Probe |
 | UI 自动化引擎 | Playwright（`packages/ui-automation`） | Probe |
 | 提示词与技能 | `packages/skills`（每台一套） | Lex |
 | 评测与质量门禁 | `packages/evals` | Probe |
 
-备选：若需要复用 Python 测试生态（如 pytest 插件），在 `services/agent` 增加 Python 服务，与 TS 端 API 集成。
-
-## 仓库结构（规划）
+## 仓库结构
 
 ```
 QDesk/
-├── README.md
-├── LICENSE
-├── .gitignore
 ├── docs/
-│   ├── architecture.md      # 架构草案
-│   └── workbenches.md       # 三大工作台设计（含界面设计）
+│   ├── superagent-design.md   # ★ v2 设计主文档
+│   ├── architecture.md        # 架构总纲
+│   ├── workbenches.md         # 三大工作台设计
+│   └── contracts/             # m1 / v2 事件契约
 ├── apps/
-│   └── desktop/             # Electron 桌面端（Codex 风格界面）
+│   ├── web/                   # Codex 风格 Web 壳
+│   └── desktop/               # Electron 桌面端（规划）
 ├── packages/
-│   ├── agent-core/          # 共享 Agent 循环：规划-工具-观察-反思
-│   ├── providers/           # LLM 提供商适配
-│   ├── memory/              # 记忆与上下文管理
-│   ├── skills/              # 每个工作台的提示词与技能
-│   ├── test-core/           # 测试领域模型：用例、断言、报告
-│   ├── ui-automation/       # Playwright 引擎封装
-│   └── ui/                  # 共享 UI 组件
-├── services/                # 后端服务（API、任务队列、测试执行器）
-└── tools/                   # 构建与开发脚本
+│   ├── agent-core/            # 共享 Agent 循环（含全双工扩展）
+│   ├── orchestrator/          # 编排内核（双层 + 事件驱动）
+│   ├── providers/             # LLM 提供商适配
+│   ├── ui/                    # 共享 UI 组件
+│   ├── test-core/             # 测试领域模型（规划）
+│   ├── ui-automation/         # Playwright 引擎封装（规划）
+│   └── evals/                 # 评测与门禁（规划）
+└── services/
+    └── api/                   # Fastify：会话面 + 编排面
 ```
 
-## 里程碑（规划）
+## 里程碑
 
-1. **M0 初始化**：仓库骨架、架构与工作台设计文档 ← 当前
-2. **M1 壳与循环**：Codex 风格界面骨架 + 共享 agent-core 最小循环（单模型、单工具）
-3. **M2 接口测试台 MVP**：导入 OpenAPI → 生成用例 → 执行断言 → 报告（最易先闭环）
-4. **M3 UI 自动化台 MVP**：NL → Playwright 生成与执行 → trace 报告
-5. **M4 功能测试台 MVP**：需求导入 → 测试点/用例生成 → 缺陷报告
-6. **M5 整合与门禁**：三台整合、评测回归（Probe）、审批流与多会话
+| 阶段 | 目标 | 状态 |
+|---|---|---|
+| M0 | 仓库骨架、架构与工作台设计文档 | ✅ |
+| M1 | Codex 风格界面骨架 + `agent-core` 最小循环 + provider + API 会话面 | ✅ |
+| **M1.5** | **编排内核：双层架构、事件驱动、两级过滤、订阅直通、批处理、Inline&Spill、Watchdog** | ✅ |
+| **M1.6** | **全双工运行时：background 工具、send/stopTask、v2 事件契约** | ✅ |
+| M2 | 接口测试台 MVP（导入 OpenAPI → 生成用例 → 执行断言 → 报告），跑在 Router/Worker 之上 | 规划 |
+| M2.5 | 事件接入：CI Webhook → Trigger → 自动开回归 Ticket；任务看板 UI | 规划 |
+| M3 | UI 自动化台 MVP + 端侧 Runner Daemon（Playwright 留在本地） | 规划 |
+| M4 | 功能测试台 MVP（三台共享 Thread 聚合） | 规划 |
+| M5 | 整合与门禁：状态入库、Watchdog 完整版、评测回归、审批流 | 规划 |
 
 ## 快速开始
 
-> 待 M1 发布后补充。
+```bash
+pnpm install -r          # 安装依赖
+pnpm build               # 构建 workspace 包（providers → agent-core → orchestrator）
+pnpm test                # 跑全部测试
+pnpm typecheck           # 全仓类型检查
+
+# 只跑某个包
+pnpm --filter orchestrator test
+pnpm --filter agent-core test
+```
+
+服务启动：`pnpm --filter @qdesk/api dev`（默认走 mock provider，无需 key）。
 
 ## 许可证
 

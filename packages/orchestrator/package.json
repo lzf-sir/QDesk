@@ -1,0 +1,26 @@
+{
+  "name": "orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "QDesk 编排内核（v2）：Router+Worker 双层、事件驱动（Trigger/Thread/Ticket/Subscription）、两级过滤 Fast/Slow Path、订阅直通、Inline&Spill 上下文、Watchdog、渠道裁剪",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.0.0"
+  }
+}

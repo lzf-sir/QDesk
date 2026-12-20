@@ -8,11 +8,14 @@ import {
   SessionList,
   StepChecklist,
   Timeline,
+  TaskBoard,
   WorkbenchSwitcher,
 } from '@qdesk/ui'
 import type { Session, TimelineItem, WorkbenchId } from '@qdesk/ui'
 import { buildSessionFromFixture } from './data/fixtureSession'
 import { MODELS, SESSIONS, WORKBENCHS } from './data/mock'
+import { MOCK_EVENTS, MOCK_THREADS, MOCK_TICKETS } from './data/board'
+import { useBoard } from './api/board'
 
 let seq = 0
 const uid = (prefix: string) =>
@@ -52,6 +55,14 @@ export default function App() {
   })
   const [model, setModel] = useState(MODELS[0]?.id ?? '')
   const [rightOpen, setRightOpen] = useState(true)
+  // v2：看板 / 会话 两个视图。用户面对的是「调度官」，会话降级为实现细节。
+  const [view, setView] = useState<'board' | 'session'>('board')
+  const board = useBoard({
+    threads: MOCK_THREADS,
+    tickets: MOCK_TICKETS,
+    events: MOCK_EVENTS,
+    live: false,
+  })
 
   // 首次挂载模拟一次短加载，让加载态真实可见（M1 mock 数据）
   useEffect(() => {
@@ -165,11 +176,33 @@ export default function App() {
 
         <main className="qd-main">
           <header className="qd-main-head">
-            <h1 className="qd-main-title">{workbench?.name ?? 'QDesk'}</h1>
+            <h1 className="qd-main-title">
+              {view === 'board' ? '任务看板' : (workbench?.name ?? 'QDesk')}
+            </h1>
             <span className="qd-session-pill">
               {active ? active.title : '未选择会话'}
             </span>
             <span className="qd-head-spacer" />
+            <div className="qd-view-toggle" role="tablist" aria-label="视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'board'}
+                className={view === 'board' ? 'qd-view-btn is-active' : 'qd-view-btn'}
+                onClick={() => setView('board')}
+              >
+                任务看板
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'session'}
+                className={view === 'session' ? 'qd-view-btn is-active' : 'qd-view-btn'}
+                onClick={() => setView('session')}
+              >
+                会话
+              </button>
+            </div>
             <button
               type="button"
               className="qd-icon-btn"
@@ -182,7 +215,13 @@ export default function App() {
           </header>
 
           <div className="qd-main-body">
-            {loading ? (
+            {view === 'board' ? (
+              <TaskBoard
+                threads={board.threads}
+                tickets={board.tickets}
+                events={board.events}
+              />
+            ) : loading ? (
               <LoadingState />
             ) : active ? (
               <Timeline session={active} onApproval={decide} />
@@ -216,8 +255,30 @@ export default function App() {
               ✕
             </button>
           </div>
-          <StepChecklist steps={active?.plan ?? []} />
-          <ArtifactPanel artifacts={active?.artifacts ?? []} />
+          {view === 'board' ? (
+            <div className="qd-board-legend">
+              <h3 className="qd-right-title">看板说明</h3>
+              <p>
+                <strong>待办</strong>：需要人拍板的 Ticket。系统只在必须有人行动时才发声。
+              </p>
+              <p>
+                <strong>任务线索</strong>：一条 Thread（如 feature:login）。同一线索可同时挂着
+                功能测试、接口测试、UI 自动化三族 Worker，由 Router 汇总成一份报告。
+              </p>
+              <p>
+                <strong>订阅数</strong>：订阅该 Thread 的 Worker 数。已订阅的事件直接投递给
+                Worker，不再经过 Router 推理（省下最贵的那部分算力）。
+              </p>
+              <p>
+                <strong>事件流</strong>：Trigger → 两级过滤 → 开票 → 分派 → 收束 → 通知。
+              </p>
+            </div>
+          ) : (
+            <>
+              <StepChecklist steps={active?.plan ?? []} />
+              <ArtifactPanel artifacts={active?.artifacts ?? []} />
+            </>
+          )}
         </aside>
       </div>
     </ErrorBoundary>

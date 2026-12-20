@@ -59,6 +59,18 @@ importers:
         specifier: ^3.0.0
         version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
 
+  packages/orchestrator:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.0.0
+        version: 5.6.3
+      vitest:
+        specifier: ^3.0.0
+        version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
+
   packages/providers:
     devDependencies:
       '@types/node':
@@ -97,6 +109,9 @@ importers:
       fastify:
         specifier: ^5.6.0
         version: 5.12.10
+      orchestrator:
+        specifier: workspace:*
+        version: link:../../packages/orchestrator
     devDependencies:
       '@types/node':
         specifier: ^22.0.0

@@ -148,3 +148,48 @@ export interface Session extends SessionSummary {
   plan: PlanStep[]
   artifacts: Artifact[]
 }
+
+// ---------------------------------------------------------------------------
+// 任务看板（v2 · Super-agent 面板）
+// ---------------------------------------------------------------------------
+
+/** Thread = 一条测试线索（业务键唯一），跨工作台聚合的锚点 */
+export interface BoardThread {
+  id: string
+  /** 业务键，如 feature:login */
+  key: string
+  title: string
+  status: 'open' | 'ended'
+  updatedAt: string
+  /** 订阅该 Thread 的 Worker 数（订阅直通的依据） */
+  subscriberCount: number
+  ticketCount: number
+}
+
+export type TicketOutcome = 'passed' | 'failed' | 'blocked' | 'inconclusive'
+
+/** Ticket = 一次具体测试工作 */
+export interface BoardTicket {
+  id: string
+  threadId: string
+  title: string
+  kind: 'design' | 'execute' | 'attribute' | 'report'
+  status: 'open' | 'ended' | 'suspended'
+  /** Worker 族（执行角色） */
+  workbench?: string
+  outcome?: TicketOutcome
+  summary?: string
+  /** 需要人决策 */
+  needsHuman?: boolean
+  question?: string
+}
+
+/** 编排事件（全局流） */
+export interface BoardEvent {
+  id: string
+  ts: string
+  type: string
+  threadId?: string
+  ticketId?: string
+  text: string
+}

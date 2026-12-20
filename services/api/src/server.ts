@@ -1,18 +1,23 @@
 /**
- * QDesk 服务层 REST 接口（Fastify，M1）。
+ * QDesk 服务层 REST 接口（Fastify）。
  *
- * 路由：
+ * 路由（v1 会话面）：
  * - GET    /health                       健康检查
  * - POST   /sessions                     创建会话（body.workbench 必填）
  * - GET    /sessions?workbench=<id>      按工作台列会话（每台列表独立）
  * - GET    /sessions/:id                 取单个会话（含消息历史）
  * - POST   /sessions/:id/messages        发送消息 → createAgent().run() → Event[]（契约事件流）
  *
+ * 路由（v2 编排面，Super-agent 双层架构）：
+ * - POST   /triggers                     事件进入（CI/PR/需求/OpenAPI/定时/人工）→ 两级过滤
+ * - GET/POST /orchestrator/flush          批处理：积压 Trigger 合并成一次语义层研判
+ * - GET    /threads                      任务看板：列出 Thread
+ * - GET    /threads/:id                  Thread 详情（含 Ticket）
+ * - POST   /threads/:id/subscribe        Worker 订阅 Thread（订阅直通的依据）
+ * - GET    /events                       编排事件流（SSE，看板实时刷新）
+ *
  * 存储与 provider 均通过依赖注入留缝：M1 默认内存存储 + 环境变量选 provider，
  * 后续换存储/接任务队列只改注入，不改路由。
- *
- * M1 简单方案：事件一次性收集后随响应返回（不做 SSE/流式，见 README）。
- * 依赖新 agent-core（createAgent）；旧 runAgent / ToolRegistry API 已随 PR #5 移除。
  */
 import Fastify, { type FastifyInstance } from "fastify";
 import { createAgent, type Budget, type Event, type ToolDef } from "agent-core";
@@ -23,6 +28,11 @@ import {
 } from "./store.js";
 import { envProviderFactory, type ProviderFactory } from "./provider.js";
 import { SYSTEM_PROMPTS, WORKBENCH_IDS, isWorkbenchId } from "./types.js";
+import {
+  createOrchestrator,
+  parseTrigger,
+  type OrchestratorBundle,
+} from "./orchestrator.js";
 
 export interface BuildServerOptions {
   /** 缺省 InMemorySessionStore（M1）。 */
@@ -31,6 +41,8 @@ export interface BuildServerOptions {
   providerFactory?: ProviderFactory;
   /** fastify logger 开关；测试缺省关闭。 */
   logger?: boolean;
+  /** 缺省创建默认编排内核（Router + 占位 Worker）；可注入替换。 */
+  orchestrator?: OrchestratorBundle;
 }
 
 interface SessionBody {
@@ -63,9 +75,8 @@ export function finalTextOf(events: readonly Event[]): string {
     }
   }
   for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
-    if (e.type === "error") {
-      return `运行失败：${String(e.payload.code)} ${String(e.payload.message)}`;
+    if (events[i].type === "error") {
+      return `运行失败：${String(events[i].payload.code)} ${String(events[i].payload.message)}`;
     }
   }
   return "";
@@ -74,12 +85,56 @@ export function finalTextOf(events: readonly Event[]): string {
 export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   const store = opts.store ?? new InMemorySessionStore();
   const providerFactory = opts.providerFactory ?? envProviderFactory;
+  const orchestrator = opts.orchestrator ?? createOrchestrator();
   const app = Fastify({ logger: opts.logger ?? false });
 
   // 工具注册表：M1 尚未接入各工作台工具集（见 docs/workbenches.md §0.2 规划），
   // 预留为按会话 workbench 构造的扩展点；内置 plan/reflect/report 由 agent-core 提供。
   const toolsFor = (): ToolDef[] => [];
 
+  // 容忍空 JSON 体：POST /orchestrator/flush 这类无请求体的操作不该被 415 拦下，
+  // 顺带把畸形 JSON 的报错变成可读信息。
+  app.addContentTypeParser(
+    "application/json",
+    { parseAs: "string" },
+    (_req, body: string, done) => {
+      const text = body.trim();
+      if (text.length === 0) {
+        done(null, {});
+        return;
+      }
+      try {
+        done(null, JSON.parse(text));
+      } catch (err) {
+        done(err as Error, undefined);
+      }
+    },
+  );
+  // 兜底解析器：无 Content-Type 的 POST（如 POST /orchestrator/flush 不带请求体）
+  // 不该被 415 拦下；带体时按 JSON 解析。
+  app.addContentTypeParser("*", { parseAs: "string" }, (_req, body: string, done) => {
+    const text = body.trim();
+    if (text.length === 0) {
+      done(null, {});
+      return;
+    }
+    try {
+      done(null, JSON.parse(text));
+    } catch (err) {
+      done(err as Error, undefined);
+    }
+  });
+  // 开发期 CORS：Web 壳（5173）要直接调编排面（3000）。
+  // 不引第三方插件，手写最小实现；生产部署应收紧允许来源。
+  app.addHook("onRequest", async (req, reply) => {
+    reply.header("Access-Control-Allow-Origin", "*");
+    reply.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    reply.header("Access-Control-Allow-Headers", "content-type");
+    if (req.method === "OPTIONS") {
+      // 返回 reply 即终止链，避免继续走到路由处理器
+      return reply.code(204).send();
+    }
+  });
   app.get("/health", async () => ({
     status: "ok",
     time: new Date().toISOString(),
@@ -173,6 +228,83 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
       });
     },
   );
+
+  // ---- v2 编排面：事件驱动 ----
+
+  app.post<{ Body: unknown }>("/triggers", async (req, reply) => {
+    const trigger = parseTrigger(req.body);
+    if (!trigger) {
+      return reply.code(400).send({
+        error:
+          "trigger requires source, type, threadKey and title (optional: body, idempotencyKey, labels, at)",
+      });
+    }
+    const outcome = await orchestrator.router.ingest(trigger);
+    return reply.send({ trigger, outcome });
+  });
+
+  /** 批处理：把积压 Trigger 合并成一次语义层研判 */
+  // 同时接受 GET：POST 不带请求体时 Fastify 判 415（无 Content-Type），
+  // 而这个动作本身就是「立刻处理积压」，用 GET 触发同样自然。
+  // （路径用 /orchestrator/flush 而非 /threads/flush：后者会被 /threads/:id 抢走）
+  const flushHandler = async (): Promise<{ outcomes: unknown[] }> => {
+    const outcomes = await orchestrator.router.flush();
+    return { outcomes };
+  };
+  app.get("/orchestrator/flush", flushHandler);
+  app.post("/orchestrator/flush", flushHandler);
+
+  /** 任务看板：Thread 列表 */
+  app.get("/threads", async () => {
+    const threads = await orchestrator.store.listThreads();
+    return { threads };
+  });
+
+  app.get<{ Params: { id: string } }>("/threads/:id", async (req, reply) => {
+    const thread = await orchestrator.store.getThread(req.params.id);
+    if (!thread) return reply.code(404).send({ error: "thread not found" });
+    const tickets = await orchestrator.store.listTickets(thread.id);
+    return { thread, tickets };
+  });
+
+  /** Worker 订阅 Thread：订阅后该 Thread 的新事件直通该 Worker */
+  app.post<{ Params: { id: string }; Body: { workerId?: unknown } }>(
+    "/threads/:id/subscribe",
+    async (req, reply) => {
+      const workerId = req.body?.workerId;
+      if (typeof workerId !== "string" || workerId.trim().length === 0) {
+        return reply.code(400).send({ error: "workerId is required" });
+      }
+      const thread = await orchestrator.store.getThread(req.params.id);
+      if (!thread) return reply.code(404).send({ error: "thread not found" });
+      const subscribers = await orchestrator.store.subscribers(thread.id);
+      if (!subscribers.includes(workerId)) {
+        await orchestrator.store.subscribe(thread.id, workerId);
+        thread.subscriberWorkerIds = [...thread.subscriberWorkerIds, workerId];
+        await orchestrator.store.saveThread(thread);
+      }
+      return { thread, subscribers: await orchestrator.store.subscribers(thread.id) };
+    },
+  );
+
+  /** 编排事件流（SSE）：看板实时刷新 */
+  app.get("/events", (req, reply) => {
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    reply.raw.write(": connected\n\n");
+
+    const unsubscribe = orchestrator.log.on((event) => {
+      reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+    });
+    req.raw.on("close", () => {
+      unsubscribe();
+      reply.raw.end();
+    });
+    return reply;
+  });
 
   return app;
 }
