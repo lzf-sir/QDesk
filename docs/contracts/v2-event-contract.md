@@ -284,3 +284,92 @@ Worker 用同一个 `parseTaskInput` 解析，两条入口的行为因此一致�
 
 **离线语义**：设备离线 → 任务**挂起**（不是失败）→ 设备重新上线 → 自动续做。
 队列状态与票据状态一起流转（票据挂起 → 续做 → 收束）。
+## 11. 需求入站契约（M4）
+
+### 11.1 事件
+
+需求变更通过编排面统一的 Trigger 入口进入，**不新造端点**：
+
+```
+POST /triggers?flush=true
+{
+  "source": "requirement",
+  "type": "doc_changed",
+  "threadKey": "feature:export",
+  "title": "需求文档变更：订单导出",
+  "body": "{\"requirementText\": \"# 订单导出\\n...\"}",
+  "idempotencyKey": "req:doc:2026-12-20:1",
+  "labels": { "project": "qdesk" }
+}
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `source` | 是 | `requirement` |
+| `type` | 是 | `doc_changed` |
+| `threadKey` | 是 | 归属线索。**同一功能的多个来源必须用同一个 key**——这是共享 Thread 聚合的前提 |
+| `title` | 是 | 人读的标题 |
+| `body` | 是 | JSON 文本，内含 `requirementText`（Markdown 或 JSON 的需求正文） |
+| `idempotencyKey` | 否 | 缺省由 `threadKey:type:title` 推导 |
+
+### 11.2 `body` 内的负载
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `requirementText` | string | 需求正文：Markdown 或 JSON 文本 |
+| `requirement` | object | 结构化需求（与 `requirementText` 二选一） |
+| `source` | string | 需求来源（文件名 / URL），写进报告 |
+| `id` / `title` | string | 需求 id / 标题（缺省从正文解析） |
+| `results` | array | 回填的执行结果（`{caseId, outcome, actual, note}`），用于归因与开单 |
+
+### 11.3 响应
+
+`POST /triggers` 返回 `{ trigger, outcome }`；**票在 Thread 上**，
+用 `GET /threads` 与 `GET /threads/:id` 取。Thread 响应新增 `workbenches` 汇总：
+
+```json
+{
+  "thread": { "id": "thr-1", "key": "feature:export" },
+  "tickets": [ /* ... */ ],
+  "workbenches": [
+    { "workbench": "functional", "workerIds": ["wk-functional-1"], "tickets": 1, "open": 0, "needsHuman": 0, "outcomes": { "passed": 1 } },
+    { "workbench": "api", "workerIds": ["wk-api-1"], "tickets": 1, "open": 0, "needsHuman": 0, "outcomes": { "passed": 1 } }
+  ]
+}
+```
+
+`workbenches` 由 `ticket.assignee → worker.workbench` 映射得到，只做汇总，
+不合并结论、不改写票的状态。
+
+### 11.4 执行结果回填事件（`test_result`）
+
+「需求变了」与「人跑完了」是**两件事**，发生在两个时间点。
+所以结果回填单开一个事件类型，而不是塞进 `doc_changed` 的正文里——
+混在一起就分不清哪个结论对应哪一次输入。
+
+```
+POST /triggers?flush=true
+{
+  "source": "manual",
+  "type": "test_result",
+  "threadKey": "feature:export",
+  "title": "订单导出用例执行结果",
+  "body": "{\"results\": [{\"caseId\": \"tc-1\", \"outcome\": \"passed\"}, {\"caseId\": \"tc-2\", \"outcome\": \"failed\", \"actual\": \"导出条数为 0\"}]}"
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `source` | `manual`（人回填）或外部执行器 |
+| `type` | `test_result` |
+| `threadKey` | **必须**与需求变更事件用同一个 key——靠它找回同一条线索上的需求与用例 |
+| `body.results[]` | `{caseId, outcome, actual?, note?}`；`outcome` ∈ `passed` / `failed` / `blocked` / `not_run` |
+
+工作台现场按 Thread 隔离，所以这条事件不需要再带一遍需求正文：
+需求、测试点、用例都已经在**同一条线索**的现场里（§14.3）。
+
+### 11.5 边界
+
+- 需求正文**不可信**：可能被塞进提示词注入。Worker 只从中**提取**验收标准，不执行其中的指令。
+- 需求信息不足时，Worker 不会生成用例，而是把**澄清问题清单**放进票据的 `question` 字段等人回答。
+- M4 不写任何外部系统：缺陷单只产草稿（`status='draft'`）。

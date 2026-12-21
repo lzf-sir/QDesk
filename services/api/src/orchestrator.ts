@@ -35,6 +35,11 @@ import {
   type UiEnvName,
   type UiRunnerGateway,
 } from "@qdesk/ui-automation";
+import {
+  createFunctionalStateRegistry,
+  createFunctionalWorker,
+  type FunctionalStateRegistry,
+} from "@qdesk/functional-workbench";
 
 export interface OrchestratorBundle {
   router: Router;
@@ -133,6 +138,29 @@ export function createUiWorkers(opts: UiWorkerOptions): { workers: WorkerRuntime
     secrets: opts.secrets,
   });
   return { workers: [worker] };
+}
+
+export interface FunctionalWorkerOptions {
+  id?: string;
+  /** 现场登记表；缺省新建一个（按 Thread 隔离） */
+  registry?: FunctionalStateRegistry;
+}
+
+/**
+ * 功能测试台 Worker 族：需求 → 测试点 → 用例 → 归因 → 缺陷草稿。
+ *
+ * 状态按 Thread 隔离：一条线索一份现场，
+ * 需求、测试点、用例、结果、缺陷草稿都不与别的线索串味。
+ */
+export function createFunctionalWorkers(
+  opts: FunctionalWorkerOptions = {},
+): { workers: WorkerRuntime[]; registry: FunctionalStateRegistry } {
+  const registry = opts.registry ?? createFunctionalStateRegistry();
+  const worker = createFunctionalWorker({
+    id: opts.id ?? "wk-functional-1",
+    stateFor: (threadId: string) => registry.get(threadId),
+  });
+  return { workers: [worker], registry };
 }
 
 /**

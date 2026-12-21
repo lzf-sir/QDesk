@@ -10,11 +10,13 @@
     "typecheck": "pnpm -r typecheck && tsc --noEmit -p tools/tsconfig.json",
     "daemon": "tsx tools/runner-daemon.ts",
     "demo:loop": "tsx tools/demo-closed-loop.ts",
-    "demo:ui": "tsx tools/demo-ui-loop.ts"
+    "demo:ui": "tsx tools/demo-ui-loop.ts",
+    "demo:functional": "tsx tools/demo-functional-loop.ts"
   },
   "dependencies": {
     "@qdesk/state": "workspace:*",
-    "@qdesk/ui-automation": "workspace:*"
+    "@qdesk/ui-automation": "workspace:*",
+    "@qdesk/functional-workbench": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

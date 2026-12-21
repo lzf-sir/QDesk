@@ -35,7 +35,16 @@ export type TriggerType =
   | 'schedule_tick'
   | 'user_command'
   | 'regression_due'
-  | 'defect_returned';
+  | 'defect_returned'
+  /**
+   * 功能测试台的**人工执行结果回填**（M4）。
+   *
+   * 为什么单开一个事件类型，而不是把结果塞进 doc_changed 的正文里：
+   * 「需求变了」与「人跑完了」是**两件事**，发生在两个时间点，
+   * 混在一个事件里就分不清哪个结论对应哪一次输入。
+   * 分开之后，结果事件靠 threadKey 找回同一条线索上的需求与用例。
+   */
+  | 'test_result';
 
 // ---------------------------------------------------------------------------
 // Trigger：不可变事件，幂等单元

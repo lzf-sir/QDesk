@@ -54,8 +54,8 @@ export function isUiFailureTrigger(trigger: Trigger): boolean {
  * 工作台归属的取舍：接口相关的线索（CI 失败 / PR / 接口定义变更 / 回归 / 缺陷回流）
  * 归接口测试台；**UI 失败**（labels.target=ui）归 UI 自动化台——
  * 浏览器里的问题在接口台上查不出来，硬塞给它只会得到一个误导性的结论。
- * 需求文档变更属于功能测试台的领地（M4 才落地），
- * 这里**不指定**工作台，避免现在就做出一个假归属。
+ * 需求文档变更归功能测试台——M4 落地后这个归属是**事实**
+ * （功能台真的会解析需求、生成测试点与用例），不是假归属。
  */
 export function defaultRoutePolicy(): RoutePolicy {
   return {
@@ -89,7 +89,14 @@ export function defaultRoutePolicy(): RoutePolicy {
     doc_changed: {
       action: 'open_ticket',
       kind: 'design',
+      workbench: 'functional',
       reason: '需求变更需重估测试点',
+    },
+    test_result: {
+      action: 'open_ticket',
+      kind: 'execute',
+      workbench: 'functional',
+      reason: '人工执行结果回填，需归因并出缺陷草稿',
     },
     regression_due: {
       action: 'open_ticket',

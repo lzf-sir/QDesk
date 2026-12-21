@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@qdesk/functional-workbench':
+        specifier: workspace:*
+        version: link:packages/functional-workbench
       '@qdesk/state':
         specifier: workspace:*
         version: link:packages/state
@@ -113,6 +116,25 @@ importers:
         specifier: ^3.0.0
         version: 3.2.7(@types/node@22.20.8)
 
+  packages/functional-workbench:
+    dependencies:
+      agent-core:
+        specifier: workspace:*
+        version: link:../agent-core
+      orchestrator:
+        specifier: workspace:*
+        version: link:../orchestrator
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.0.0
+        version: 5.6.3
+      vitest:
+        specifier: ^3.0.0
+        version: 3.2.7(@types/node@22.20.8)
+
   packages/orchestrator:
     devDependencies:
       '@types/node':
@@ -201,6 +223,9 @@ importers:
       '@qdesk/api-workbench':
         specifier: workspace:*
         version: link:../../packages/api-workbench
+      '@qdesk/functional-workbench':
+        specifier: workspace:*
+        version: link:../../packages/functional-workbench
       '@qdesk/providers':
         specifier: workspace:*
         version: link:../../packages/providers

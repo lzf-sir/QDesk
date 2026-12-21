@@ -16,6 +16,7 @@
     "orchestrator": "workspace:*",
     "@qdesk/state": "workspace:*",
     "@qdesk/api-workbench": "workspace:*",
+    "@qdesk/functional-workbench": "workspace:*",
     "@qdesk/ui-automation": "workspace:*",
     "@qdesk/providers": "workspace:*",
     "fastify": "^5.6.0"

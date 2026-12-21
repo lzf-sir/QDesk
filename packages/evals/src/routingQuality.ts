@@ -145,9 +145,8 @@ export const SCOPED_GATE_CONTEXT: GateContext = {
 /**
  * 分派标注集：默认策略下，每条「可动作」事件该开什么票、派给哪族 Worker。
  *
- * 注意 `doc_changed` / `user_command` 两条**不指定工作台**：
- * 需求变更归功能测试台（M4 才有），人工指令归订阅者——
- * 现在就写死一个归属等于编造事实。
+ * 注意 `user_command` **不指定工作台**：人工指令归订阅者。
+ * `doc_changed` 自 M4 起指定 functional——功能台已落地，归属是事实而非猜测。
  *
  * `dispatch:ci-failure-ui` 是 M3 新增的一条：**同一类事件按事实分派**——
  * 标了 target=ui 的失败去 UI 台（浏览器里才查得出来），其余去接口台。
@@ -224,7 +223,20 @@ export const DISPATCH_CASES: DispatchCase[] = [
     expected: { action: 'open_ticket', kind: 'attribute', workbench: 'api' },
   },
   {
-    id: 'dispatch:doc-changed-no-workbench',
+    // 功能台的人工执行结果回填（M4）：单独一个事件类型，
+    // 靠 threadKey 找回同一条线索上的需求与用例。
+    id: 'dispatch:test-result-functional',
+    trigger: makeTrigger({
+      id: 'd8r',
+      idempotencyKey: 'd8r',
+      source: 'manual',
+      type: 'test_result',
+      threadKey: 'feature:export',
+    }),
+    expected: { action: 'open_ticket', kind: 'execute', workbench: 'functional' },
+  },
+  {
+    id: 'dispatch:doc-changed-functional',
     trigger: makeTrigger({
       id: 'd7',
       idempotencyKey: 'd7',
@@ -232,7 +244,7 @@ export const DISPATCH_CASES: DispatchCase[] = [
       type: 'doc_changed',
       threadKey: 'feature:login',
     }),
-    expected: { action: 'open_ticket', kind: 'design' },
+    expected: { action: 'open_ticket', kind: 'design', workbench: 'functional' },
   },
   {
     // 非动作类型：Fast Path 就该滤掉它，不该为它开任务。

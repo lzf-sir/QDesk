@@ -42,6 +42,7 @@ export const DEFAULT_GATE_CONTEXT: GateContext = {
     'regression_due',
     'user_command',
     'defect_returned',
+    'test_result',
   ],
   botPrefixes: ['[bot]', '[ci-bot]'],
 };

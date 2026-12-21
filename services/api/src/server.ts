@@ -41,11 +41,17 @@ import {
 } from "./types.js";
 import {
   createApiWorkers,
+  createFunctionalWorkers,
   createOrchestrator,
   createUiWorkers,
   parseTrigger,
   type OrchestratorBundle,
 } from "./orchestrator.js";
+import {
+  buildWorkerIndex,
+  summarizeThreadWorkbenches,
+  summarizeThreads,
+} from "./threadSummary.js";
 import {
   ciFailureToTrigger,
   parseCiFailure,
@@ -168,6 +174,8 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
         ...createApiWorkers({ approval: approvalChannel }).workers,
         // UI 台：服务端不跑浏览器，只下发任务、等端侧回报
         ...createUiWorkers({ runner: state.runner, approval: approvalChannel }).workers,
+        // 功能台：需求 → 测试点 → 用例 → 缺陷草稿（执行者是人，不自动执行）
+        ...createFunctionalWorkers().workers,
       ],
     });
   eventSink = orchestrator.log;
@@ -462,17 +470,34 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   app.get("/orchestrator/flush", flushHandler);
   app.post("/orchestrator/flush", flushHandler);
 
-  /** 任务看板：Thread 列表 */
+  /** 任务看板：Thread 列表（带各工作台的汇总） */
   app.get("/threads", async () => {
     const threads = await orchestrator.store.listThreads();
-    return { threads };
+    const workerIndex = buildWorkerIndex(orchestrator.workers);
+    const summaries = await summarizeThreads(
+      orchestrator.store,
+      workerIndex,
+      threads.map((t) => t.id),
+    );
+    return {
+      threads: threads.map((t) => ({
+        ...t,
+        workbenches: summaries.get(t.id) ?? [],
+      })),
+    };
   });
 
   app.get<{ Params: { id: string } }>("/threads/:id", async (req, reply) => {
     const thread = await orchestrator.store.getThread(req.params.id);
     if (!thread) return reply.code(404).send({ error: "thread not found" });
     const tickets = await orchestrator.store.listTickets(thread.id);
-    return { thread, tickets };
+    const workerIndex = buildWorkerIndex(orchestrator.workers);
+    const workbenches = await summarizeThreadWorkbenches(
+      orchestrator.store,
+      workerIndex,
+      thread.id,
+    );
+    return { thread, tickets, workbenches };
   });
 
   /** Worker 订阅 Thread：订阅后该 Thread 的新事件直通该 Worker */

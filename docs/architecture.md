@@ -66,6 +66,7 @@ QDesk/
 │   ├── providers/             # LLM 提供商适配
 │   ├── test-core/             # ★ 测试领域模型：接口清单、用例、断言、执行、报告
 │   ├── api-workbench/         # ★ 接口测试工作台：工具集 + Worker（闭环单票）+ 失败归因
+│   ├── functional-workbench/  # ★ 功能测试工作台：需求解析 → 确定性测试点 → 用例 → 归因 → 缺陷草稿
 │   ├── ui-automation/         # ★ UI 自动化工作台：结构化用例 → 端侧浏览器执行 → 证据引用 → 失败归因
 │   │                          #   （Playwright 驱动 / 模拟驱动、执行器、归因、Worker）
 │   └── ui/                    # 共享 UI 组件（含任务看板）
@@ -73,7 +74,8 @@ QDesk/
 │   ├── runner-daemon.ts       # ★ 端侧执行守护进程参考实现（跑在用户机器上）
 │   ├── runner-exec.ts         # ★ 端侧任务执行实现（守护进程与演示共用同一份）
 │   ├── demo-closed-loop.ts    # ★ 演示：M2.5 事件驱动闭环（pnpm demo:loop）
-│   └── demo-ui-loop.ts        # ★ 演示：M3 UI 自动化闭环（pnpm demo:ui）
+│   ├── demo-ui-loop.ts        # ★ 演示：M3 UI 自动化闭环（pnpm demo:ui）
+│   └── demo-functional-loop.ts# ★ 演示：M4 功能测试台闭环（pnpm demo:functional）
 └── services/
     └── api/                   # Fastify：会话面 + v2 编排面（/triggers、/threads、/events、/runner/*）
 ```
@@ -174,4 +176,7 @@ POST /ci/failures → 负载适配（GitHub/GitLab/通用）→ Trigger（幂等
 **M3 已验证**：UI 自动化台闭环（CI UI 失败 → 按事实分派到 UI 台 → 端侧守护进程真 HTTP 执行 → 证据引用回看板）、
 端侧在线探测与结果等待、离线挂起/上线续做、生产红线在 UI 台同样零下发、
 模拟执行降级为 `inconclusive`（不冒充通过）；
+**M4 已验证**：功能测试台闭环（需求变更 → 功能台解析需求 → 确定性测试点 → 用例 → 回填 → 归因 → 缺陷草稿）、
+需求信息不足时出澄清问题清单而不编造用例、只有失败才开缺陷单（且只产草稿）、
+没人执行过时结论为 `inconclusive` 而非 `passed`、**共享 Thread 聚合**（一条线索上功能台 + 接口台各开一票）；
 **规划**：Playwright 真实浏览器路径的实测（需装浏览器内核）、看板 UI 展示证据、缺陷单对接、归因评测集、多租户。

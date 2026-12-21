@@ -1,0 +1,30 @@
+{
+  "name": "@qdesk/functional-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "QDesk 功能测试工作台：需求导入 → 测试点/用例 → 执行回填 → 缺陷草稿",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "agent-core": "workspace:*",
+    "orchestrator": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.0.0"
+  }
+}
