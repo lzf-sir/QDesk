@@ -8,7 +8,8 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck && tsc --noEmit -p tools/tsconfig.json",
-    "daemon": "tsx tools/runner-daemon.ts"
+    "daemon": "tsx tools/runner-daemon.ts",
+    "demo:loop": "tsx tools/demo-closed-loop.ts"
   },
   "dependencies": {
     "@qdesk/state": "workspace:*"
