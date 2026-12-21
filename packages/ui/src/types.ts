@@ -5,6 +5,20 @@
 
 export type WorkbenchId = 'functional' | 'api' | 'ui-auto'
 
+/** 个人中心展示的账号信息（M1 阶段为 mock） */
+export interface AccountUser {
+  name: string
+  email: string
+  /** 角色，如「测试工程师」 */
+  role: string
+  /** 套餐，如「Pro」 */
+  plan: string
+  /** 工作空间 */
+  workspace: string
+  /** 最近登录时间 */
+  lastLogin: string
+}
+
 export interface Workbench {
   id: WorkbenchId
   name: string
@@ -192,4 +206,6 @@ export interface BoardEvent {
   threadId?: string
   ticketId?: string
   text: string
+  /** 原始载荷（隐藏功能「原始事件载荷」用） */
+  payload?: Record<string, unknown>
 }

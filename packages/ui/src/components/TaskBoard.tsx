@@ -1,4 +1,5 @@
 import type { BoardEvent, BoardThread, BoardTicket, TicketOutcome } from '../types'
+import { useSettings } from '../settings'
 
 interface Props {
   threads: BoardThread[]
@@ -38,6 +39,10 @@ export function TaskBoard({
   onSelectThread,
   onDecide,
 }: Props) {
+  const { settings } = useSettings()
+  // 隐藏功能「原始事件载荷」：默认不显示，打开后展开原始 payload
+  const rawPayloads = settings.rawPayloads
+
   // 待办 = 任何仍需人拍板的 Ticket（已收束但结论待确认的也算）
   const attention = tickets.filter((t) => t.needsHuman)
   const openThreads = threads.filter((t) => t.status === 'open')
@@ -144,6 +149,11 @@ export function TaskBoard({
                 <span className="qd-board-event-type">{e.type}</span>
                 <span className="qd-board-event-text">{e.text}</span>
                 <span className="qd-board-event-ts">{e.ts}</span>
+              {rawPayloads && e.payload && (
+                <pre className="qd-board-raw">
+                  {JSON.stringify(e.payload, null, 2)}
+                </pre>
+              )}
               </li>
             ))}
           </ol>

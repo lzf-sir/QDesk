@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react'
 import type { BoardEvent, BoardThread, BoardTicket } from '@qdesk/ui'
 
-const API_BASE =
+export const API_BASE =
   (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://localhost:3000'
 
 export interface BoardState {
@@ -94,6 +94,7 @@ function toEvent(e: {
       second: '2-digit',
     }),
     type: e.type,
+    payload: e.payload,
     threadId: e.threadId,
     ticketId: e.ticketId,
     text: `${EVENT_TEXT[e.type] ?? e.type}${extra ? ` · ${String(extra)}` : ''}`,
@@ -118,10 +119,21 @@ async function fetchSnapshot(): Promise<{
   return { threads: threads.map(toThread), tickets }
 }
 
-export function useBoard(fallback: BoardState): BoardState {
+/**
+ * 拉看板数据。
+ *
+ * enabled=false 时完全不碰后端（隐藏功能「实时事件流」关着就是这个状态）：
+ * 保持 mock 数据，live 恒为 false，不发请求也不开 SSE。
+ */
+export function useBoard(fallback: BoardState, enabled = true): BoardState {
   const [state, setState] = useState<BoardState>(fallback)
 
   useEffect(() => {
+    if (!enabled) {
+      setState((prev) => ({ ...prev, live: false }))
+      return
+    }
+
     let disposed = false
     let source: EventSource | null = null
 
@@ -159,7 +171,7 @@ export function useBoard(fallback: BoardState): BoardState {
       disposed = true
       source?.close()
     }
-  }, [])
+  }, [enabled])
 
   return state
 }

@@ -99,29 +99,59 @@ export const MOCK_EVENTS: BoardEvent[] = [
     ts: '22:41:03',
     type: 'trigger_received',
     text: 'CI 失败触发进入 · verdict=queued',
+    // payload 对应隐藏功能「原始事件载荷」：mock 阶段也带真实形状的原始载荷
+    payload: {
+      source: 'ci',
+      pipeline: 'nightly-regression',
+      runId: 'run-2841',
+      verdict: 'queued',
+    },
   },
   {
     id: 'e-2',
     ts: '22:41:03',
     type: 'ticket_opened',
     text: '开票：登录接口断言用例生成与执行',
+    payload: {
+      ticketId: 'tkt-772',
+      kind: 'execute',
+      workbench: 'api',
+      threadId: 'thr-login',
+    },
   },
   {
     id: 'e-3',
     ts: '22:41:09',
     type: 'dispatched',
     text: '分派给 wk-api-1 · 授权 mdt-7c1(execute)',
+    payload: {
+      workerId: 'wk-api-1',
+      mandate: 'mdt-7c1',
+      scope: ['read:orders', 'write:reports'],
+      ttlSec: 1800,
+    },
   },
   {
     id: 'e-4',
     ts: '22:41:52',
     type: 'ticket_closed',
     text: '收束：failed · 58 条用例 3 条失败',
+    payload: {
+      outcome: 'failed',
+      cases: 58,
+      failed: 3,
+      durationMs: 43210,
+    },
   },
   {
     id: 'e-5',
     ts: '22:42:10',
     type: 'notify',
     text: 'IM 通知：接口回归 3/58 失败，1 个新缺陷待确认',
+    payload: {
+      channel: 'im',
+      targets: 2,
+      defectId: 'BUG-1192',
+    },
   },
 ]
