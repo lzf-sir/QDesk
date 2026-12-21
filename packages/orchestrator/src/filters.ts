@@ -12,9 +12,11 @@ import type {
   AssessmentContext,
   GateDecision,
   SlowPathAssessor,
+  TicketKind,
   Trigger,
   TriggerSource,
   TriggerType,
+  Workbench,
 } from './types.js';
 
 /** Fast Path 的判定上下文（全部可配置，Watchdog 可在线调整） */
@@ -128,20 +130,52 @@ export interface Assessor extends SlowPathAssessor {
   assessBatch?(triggers: Trigger[], context: AssessmentContext): Promise<Assessment[]>;
 }
 
+/** 一条研判规则 */
+export interface AssessorRule {
+  action: Assessment['action'];
+  kind?: TicketKind;
+  workbench?: Workbench;
+  threadKey?: string;
+  reason?: string;
+  /**
+   * 命中条件：只有满足才用这条规则。
+   * 不指定 = 总是命中（于是「一条类型一条规则」的旧写法照常工作）。
+   */
+  match?: (trigger: Trigger) => boolean;
+}
+
 /**
  * 离线可用的确定性研判器（默认实现 / 测试替身）。
  * 规则表按 Trigger 类型映射动作，命中不了则保守默认 ignore——
  * 「不确定就不开任务」，避免投机执行批量产生噪声报告。
+ *
+ * 一个类型可以配**多条**规则，按顺序取第一条命中的：
+ * 于是「同样是 CI 失败，UI 的走 UI 台、接口的走接口台」能用数据表达，
+ * 不必在代码里写 if/else。
  */
 export function createRuleBasedAssessor(
-  rules: Partial<Record<TriggerType, Partial<Assessment> & { action: Assessment['action'] }>>,
+  rules: Partial<Record<TriggerType, AssessorRule | AssessorRule[]>>,
 ): Assessor {
   const fallback: Assessment = { action: 'ignore', reason: '无匹配规则，保守默认不开任务' };
   const assess = async (trigger: Trigger): Promise<Assessment> => {
-    const rule = rules[trigger.type];
-    if (!rule) return { ...fallback };
-    const { action, ...rest } = rule;
-    return { action, reason: rest.reason ?? `规则命中 ${trigger.type}`, ...rest };
+    const entry = rules[trigger.type];
+    if (!entry) return { ...fallback };
+    const list = Array.isArray(entry) ? entry : [entry];
+    for (const rule of list) {
+      if (rule.match) {
+        let hit = false;
+        try {
+          hit = rule.match(trigger) === true;
+        } catch {
+          // 条件求值出错 = 没命中（保守）
+          hit = false;
+        }
+        if (!hit) continue;
+      }
+      const { action, match: _match, ...rest } = rule;
+      return { action, reason: rest.reason ?? `规则命中 ${trigger.type}`, ...rest };
+    }
+    return { ...fallback };
   };
   return {
     assess,

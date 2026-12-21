@@ -36,6 +36,13 @@ export interface CiFailure {
   specText?: string;
   /** 接口定义地址（Worker 去拉） */
   specUrl?: string;
+  /**
+   * 失败属于哪一族测试（'ui' / 'api' / …）。
+   * 事件源给的**事实**：用来决定派给哪族 Worker，不靠猜标题。
+   */
+  target?: string;
+  /** 内联的结构化 UI 用例（UI 台需要它复现） */
+  cases?: unknown;
 }
 
 /**
@@ -54,6 +61,10 @@ export interface CiTaskPayload {
   caseName?: string;
   runId?: string;
   project?: string;
+  /** 失败属于哪一族测试（'ui' / 'api' / …） */
+  target?: string;
+  /** 内联的结构化 UI 用例 */
+  cases?: unknown;
 }
 
 const ENV_NAMES: readonly string[] = ['dev', 'staging', 'prod'];
@@ -107,6 +118,8 @@ interface GenericFields {
   spec?: unknown;
   specText?: string;
   specUrl?: string;
+  target?: string;
+  cases?: unknown;
 }
 
 /** 读 QDesk 通用 CI 负载的字段（顶层字段优先） */
@@ -125,6 +138,8 @@ function readGeneric(body: Record<string, unknown>): GenericFields {
     spec: typeof spec === 'object' && spec !== null ? spec : undefined,
     specText,
     specUrl,
+    target: str(body.target) ?? str(body.suite) ?? str(body.targetType),
+    cases: Array.isArray(body.cases) ? body.cases : undefined,
   };
 }
 
@@ -210,6 +225,8 @@ export function parseCiFailure(payload: unknown): CiFailure | null {
     spec: generic.spec,
     specText: generic.specText,
     specUrl: generic.specUrl,
+    target: generic.target,
+    cases: generic.cases,
   };
 }
 
@@ -242,6 +259,8 @@ export function ciFailureToTrigger(
   if (failure.spec !== undefined) payload.spec = failure.spec;
   if (failure.specText !== undefined) payload.specText = failure.specText;
   if (failure.specUrl !== undefined) payload.specUrl = failure.specUrl;
+  if (failure.target !== undefined) payload.target = failure.target;
+  if (failure.cases !== undefined) payload.cases = failure.cases;
 
   const title = failure.caseName
     ? `CI 失败：${failure.caseName}`
@@ -254,6 +273,8 @@ export function ciFailureToTrigger(
   if (failure.project) labels.project = failure.project;
   if (failure.env) labels.env = failure.env;
   if (failure.caseName) labels.caseName = failure.caseName;
+  // target 是**归属事实**：Router 据此把 UI 失败派给 UI 台、接口失败派给接口台
+  if (failure.target) labels.target = failure.target;
 
   return {
     id: `trg-ci-${failure.system}-${slugify(failure.runId)}-${slugify(failure.caseName ?? 'all')}`,

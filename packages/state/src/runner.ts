@@ -8,6 +8,7 @@
  * 离线语义（Super-agent §4.4）：
  *   设备离线 → 任务**挂起**（不是失败）；设备重新上线 → 自动续做。
  */
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { OrchestratorStore } from 'orchestrator';
 import { decode, encode, type Db } from './db.js';
 
@@ -18,8 +19,15 @@ export type RunnerTaskState = 'queued' | 'leased' | 'done' | 'error' | 'suspende
 export interface RunnerTaskResult {
   status: 'ok' | 'error';
   summary: string;
-  artifacts?: { kind: string; name: string; uri?: string; bytes?: number }[];
+  artifacts?: { kind: string; name: string; uri?: string; bytes?: number; summary?: string }[];
   facts?: { statement: string; source: string }[];
+  /**
+   * 更细的结论。`status=ok` 只说明「命令跑完了」，
+   * `outcome` 才是结论（通过了？失败了？结论不可信？）。缺省按 status 推导。
+   */
+  outcome?: 'passed' | 'failed' | 'blocked' | 'inconclusive';
+  /** 结构化元信息（驱动名、用例数…） */
+  meta?: Record<string, unknown>;
 }
 
 export interface RunnerTask {
@@ -177,6 +185,45 @@ export class RunnerRegistry {
       });
   }
 
+  /**
+   * 有没有**在线**且具备该能力的守护进程。
+   *
+   * 为什么要单独判断：设备离线不是失败，是「暂时做不了」。
+   * 离线时任务照样入队，设备上线后自动续做（见 resumeFor）。
+   */
+  hasOnlineRunner(kind: RunnerTaskKind): boolean {
+    const cutoff = Date.parse(this.now()) - this.offlineMs;
+    return this.list().some(
+      (r) =>
+        r.online &&
+        r.capabilities.includes(kind) &&
+        Date.parse(r.lastSeenAt) >= cutoff,
+    );
+  }
+
+  /**
+   * 等任务回报结果（轮询即可——任务量级是「一张票几个用例」，不值得引入订阅机制）。
+   *
+   * 返回 undefined 表示「没等到」：超时、设备离线导致任务被挂起、或任务不存在。
+   * 调用方必须区分这两种情况：**没等到 ≠ 通过**。
+   */
+  async waitForResult(
+    taskId: string,
+    timeoutMs: number,
+    pollMs = 100,
+  ): Promise<RunnerTaskResult | undefined> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    for (;;) {
+      const task = this.getTask(taskId);
+      if (!task) return undefined;
+      if (task.state === 'done') return task.result;
+      if (task.state === 'suspended') return undefined; // 设备离线 → 挂起，等上线续做
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return undefined;
+      await sleep(Math.min(pollMs, remaining));
+    }
+  }
+
   // --- 任务队列 ---
 
   /** 入队一个待执行任务 */
@@ -262,7 +309,11 @@ export class RunnerRegistry {
     this.db
       .prepare("UPDATE runner_tasks SET state = 'done', result = ?, updated_at = ? WHERE id = ?")
       .run(encode(result), ts, taskId);
-    await this.applyResult(task, result.status === 'ok' ? 'passed' : 'blocked', result.summary);
+    await this.applyResult(
+      task,
+      result.outcome ?? (result.status === 'ok' ? 'passed' : 'blocked'),
+      result.summary,
+    );
     return this.getTask(taskId);
   }
 
@@ -352,7 +403,7 @@ export class RunnerRegistry {
 
   private async applyResult(
     task: RunnerTask,
-    outcome: 'passed' | 'blocked',
+    outcome: 'passed' | 'failed' | 'blocked' | 'inconclusive',
     summary: string,
   ): Promise<void> {
     if (!task.ticketId || !this.tickets) return;

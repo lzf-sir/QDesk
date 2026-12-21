@@ -190,3 +190,97 @@ Worker 用同一个 `parseTaskInput` 解析，两条入口的行为因此一致�
 人批准后重跑那张票，才向生产环境发请求。
 
 会话面的审批（`/sessions/:id/approvals`）仍然是**等待**语义：人在场，模型等着。
+
+---
+
+## 10. 端侧任务与证据契约（M3）
+
+端侧执行是**计算↔环境分离**的那一半：服务端不下命令，只下**任务**；
+端侧回报**结论 + 证据引用**，不回传证据内容。
+
+### 10.1 任务（服务端 → 端侧）
+
+任务类型白名单：`playwright` / `http` / `shell`（`shell` 默认拒绝执行）。
+
+```jsonc
+{
+  "id": "runt-8f2c1a90",
+  "kind": "playwright",
+  "spec": {
+    "cases": [
+      {
+        "id": "login-ok",
+        "title": "登录成功",
+        "steps": [
+          { "kind": "goto", "url": "/login" },
+          { "kind": "fill", "selector": "#user", "text": "alice" },
+          { "kind": "click", "selector": "#submit" },
+          { "kind": "expectText", "text": "欢迎回来" }
+        ]
+      }
+    ],
+    "baseUrl": "http://app.test",
+    "evidenceDir": "/home/me/.qdesk-evidence"
+  },
+  "env": { "LOGIN_TOKEN": "{{env.LOGIN_TOKEN}}" },
+  "timeoutMs": 300000,
+  "ticketId": "tkt-7",
+  "threadId": "thr-3"
+}
+```
+
+| 字段 | 契约 |
+|---|---|
+| `spec.cases[]` | 结构化用例，步骤类型：`goto` / `click` / `fill` / `expectText` / `expectVisible` / `screenshot` / `waitFor` |
+| `env` | **只有引用**（`{{env.X}}`），明文留在端侧本机，不进任务库、不回传 |
+| `ticketId` / `threadId` | 关联票据与线索：设备离线时票据挂起、上线后自动续做 |
+| `timeoutMs` | 任务时限；超时由端侧兜底并**如实上报** |
+
+⚠️ **任务负载只说「跑什么」，不说「用什么跑」**：驱动（真实浏览器 / 模拟）与页面模型
+来自端侧本地配置（`QDESK_RUNNER_DRIVER`、`QDESK_RUNNER_MOCK_PAGES`），
+**不接受**来自任务负载的指定。否则外部负载就能把端侧的浏览器换成模拟器、伪造出「通过」。
+
+### 10.2 回报（端侧 → 服务端）
+
+```jsonc
+{
+  "status": "ok",                 // 命令跑完了
+  "outcome": "passed",            // 结论：passed / failed / blocked / inconclusive
+  "summary": "1 条 UI 用例全部通过",
+  "artifacts": [
+    { "kind": "trace", "name": "login-ok-steps.json", "uri": "file:///…/login-ok-steps.json", "bytes": 61 }
+  ],
+  "facts": [
+    { "statement": "用例 login-ok：passed", "source": "ui-case:login-ok" }
+  ],
+  "meta": { "driver": "playwright", "real": true, "cases": 1 }
+}
+```
+
+| 字段 | 契约 |
+|---|---|
+| `status` | `ok` = 命令跑完；`error` = 执行失败。**它不是结论** |
+| `outcome` | 结论。缺省按 `status` 推导（`ok`→passed，`error`→blocked） |
+| `artifacts[]` | 证据**引用**：`uri` + `bytes` + `summary`；**不含内容** |
+| `facts[]` | 带来源的事实（可追溯到具体用例） |
+| `meta.driver` | `playwright` / `mock` / … —— 服务端据此判断结论可不可信 |
+
+### 10.3 结论可信度
+
+| `meta.driver` | 服务端给出的结论 | 为什么 |
+|---|---|---|
+| `playwright` | 按 `outcome` 采纳 | 真实浏览器执行 |
+| `mock`（或缺省但非真机） | 降级为 `inconclusive` | 「模拟跑过」不等于「真跑过」 |
+
+### 10.4 端侧协议端点
+
+| 端点 | 作用 |
+|---|---|
+| `POST /runner/heartbeat` | 登记/心跳（能力、并发槽位）；上线时自动续做此前挂起的任务 |
+| `GET /runner/tasks/next?runnerId=` | 领一个任务（能力匹配 + 有空槽 + 最早的排队任务） |
+| `POST /runner/tasks/:id/result` | 回报结果（§10.2 的形状） |
+| `POST /runner/sweep` | 巡检：心跳超时 → 设备离线 → 其任务挂起 |
+| `GET /runner/list` / `GET /runner/tasks` | 看板上显示「谁在线、队列里有什么」 |
+
+**离线语义**：设备离线 → 任务**挂起**（不是失败）→ 设备重新上线 → 自动续做。
+队列状态与票据状态一起流转（票据挂起 → 续做 → 收束）。

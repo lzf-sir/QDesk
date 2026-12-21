@@ -11,6 +11,9 @@ importers:
       '@qdesk/state':
         specifier: workspace:*
         version: link:packages/state
+      '@qdesk/ui-automation':
+        specifier: workspace:*
+        version: link:packages/ui-automation
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -177,6 +180,22 @@ importers:
         specifier: ~5.6.3
         version: 5.6.3
 
+  packages/ui-automation:
+    dependencies:
+      orchestrator:
+        specifier: workspace:*
+        version: link:../orchestrator
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.0.0
+        version: 5.6.3
+      vitest:
+        specifier: ^3.0.0
+        version: 3.2.7(@types/node@22.20.8)
+
   services/api:
     dependencies:
       '@qdesk/api-workbench':
@@ -188,6 +207,9 @@ importers:
       '@qdesk/state':
         specifier: workspace:*
         version: link:../../packages/state
+      '@qdesk/ui-automation':
+        specifier: workspace:*
+        version: link:../../packages/ui-automation
       agent-core:
         specifier: workspace:*
         version: link:../../packages/agent-core

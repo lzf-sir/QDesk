@@ -29,6 +29,12 @@ import {
   type ApiWorkbenchDeps,
   type ApprovalRequester,
 } from "@qdesk/api-workbench";
+import {
+  createUiWorker,
+  type UiApprovalRequester,
+  type UiEnvName,
+  type UiRunnerGateway,
+} from "@qdesk/ui-automation";
 
 export interface OrchestratorBundle {
   router: Router;
@@ -92,6 +98,41 @@ export function createApiWorkers(
     timeoutMs: opts.timeoutMs,
   });
   return { workers: [worker], registry };
+}
+
+export interface UiWorkerOptions {
+  /** 端侧网关（状态层的 RunnerRegistry 直接满足这个接口） */
+  runner: UiRunnerGateway;
+  id?: string;
+  /** 等端侧回报的时限（毫秒） */
+  waitTimeoutMs?: number;
+  /** 下发给端侧的任务时限（毫秒） */
+  taskTimeoutMs?: number;
+  /** 人工确认通道（生产环境红线必需） */
+  approval?: UiApprovalRequester;
+  /** 缺省目标环境 */
+  env?: UiEnvName;
+  /** 凭据引用（引用 → 真值由端侧解析） */
+  secrets?: Record<string, string>;
+}
+
+/**
+ * UI 自动化台 Worker 族：**服务端不跑浏览器**。
+ *
+ * 它只做三件事——判断能不能跑（红线）、把结构化用例下发给端侧、等回报。
+ * 浏览器、内网、真实凭据全在端侧（计算↔环境分离）。
+ */
+export function createUiWorkers(opts: UiWorkerOptions): { workers: WorkerRuntime[] } {
+  const worker = createUiWorker({
+    runner: opts.runner,
+    id: opts.id ?? "wk-ui-1",
+    waitTimeoutMs: opts.waitTimeoutMs,
+    taskTimeoutMs: opts.taskTimeoutMs,
+    approval: opts.approval,
+    env: opts.env,
+    secrets: opts.secrets,
+  });
+  return { workers: [worker] };
 }
 
 /**

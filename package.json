@@ -9,10 +9,12 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck && tsc --noEmit -p tools/tsconfig.json",
     "daemon": "tsx tools/runner-daemon.ts",
-    "demo:loop": "tsx tools/demo-closed-loop.ts"
+    "demo:loop": "tsx tools/demo-closed-loop.ts",
+    "demo:ui": "tsx tools/demo-ui-loop.ts"
   },
   "dependencies": {
-    "@qdesk/state": "workspace:*"
+    "@qdesk/state": "workspace:*",
+    "@qdesk/ui-automation": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

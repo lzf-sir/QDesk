@@ -8,36 +8,72 @@
  * 服务层接线、评测集（路由质量）、文档。放服务层会让评测包反向依赖服务层。
  */
 
-import { createRuleBasedAssessor, type Assessor } from './filters.js';
-import type { Assessment, TicketKind, TriggerType, Workbench } from './types.js';
+import { createRuleBasedAssessor, type Assessor, type AssessorRule } from './filters.js';
+import type { Assessment, TicketKind, Trigger, TriggerType, Workbench } from './types.js';
 
 /** 一条路由规则 */
-export interface RouteRule {
+export interface RouteRule extends AssessorRule {
   action: Assessment['action'];
   /** action=open_ticket 时开什么票 */
   kind?: TicketKind;
   /** action=open_ticket 时派给哪族 Worker；不指定则由 Thread 订阅关系决定 */
   workbench?: Workbench;
   reason: string;
+  /**
+   * 命中条件：只有满足才用这条规则。
+   * 不指定 = 总是命中（于是「一条类型一条规则」的写法照常工作）。
+   */
+  match?: (trigger: Trigger) => boolean;
 }
 
-export type RoutePolicy = Partial<Record<TriggerType, RouteRule>>;
+/**
+ * 路由策略：一个 Trigger 类型可以配多条规则，按顺序取第一条命中的。
+ *
+ * 为什么需要多条：同一类事件（CI 失败）可能属于不同工作台——
+ * UI 的失败要在浏览器里复现，接口的失败要打接口。
+ * 用**数据**表达这个差异，而不是在代码里写 if/else。
+ */
+export type RoutePolicy = Partial<Record<TriggerType, RouteRule | RouteRule[]>>;
+
+/**
+ * 是不是一条 **UI** 失败。
+ *
+ * 判据是事件标签（labels.target / labels.suite）——
+ * 标签是事件源给的**事实**，比从标题里猜字符串可靠。
+ */
+export function isUiFailureTrigger(trigger: Trigger): boolean {
+  const target = trigger.labels?.target ?? trigger.labels?.suite;
+  if (!target) return false;
+  const value = target.toLowerCase();
+  return value === 'ui' || value === 'ui-automation' || value === 'e2e';
+}
 
 /**
  * 默认路由策略。
  *
  * 工作台归属的取舍：接口相关的线索（CI 失败 / PR / 接口定义变更 / 回归 / 缺陷回流）
- * 归接口测试台；需求文档变更属于功能测试台的领地（M4 才落地），
+ * 归接口测试台；**UI 失败**（labels.target=ui）归 UI 自动化台——
+ * 浏览器里的问题在接口台上查不出来，硬塞给它只会得到一个误导性的结论。
+ * 需求文档变更属于功能测试台的领地（M4 才落地），
  * 这里**不指定**工作台，避免现在就做出一个假归属。
  */
 export function defaultRoutePolicy(): RoutePolicy {
   return {
-    test_failed: {
-      action: 'open_ticket',
-      kind: 'execute',
-      workbench: 'api',
-      reason: 'CI 失败需复现并归因',
-    },
+    test_failed: [
+      {
+        action: 'open_ticket',
+        kind: 'execute',
+        workbench: 'ui-automation',
+        reason: 'UI 失败需在端侧真实浏览器复现并取证',
+        match: isUiFailureTrigger,
+      },
+      {
+        action: 'open_ticket',
+        kind: 'execute',
+        workbench: 'api',
+        reason: 'CI 失败需复现并归因',
+      },
+    ],
     pr_opened: {
       action: 'open_ticket',
       kind: 'execute',
@@ -82,9 +118,5 @@ export function defaultRoutePolicy(): RoutePolicy {
  * 免得投机执行批量产生噪声报告。
  */
 export function policyAssessor(policy: RoutePolicy = defaultRoutePolicy()): Assessor {
-  return createRuleBasedAssessor(
-    policy as Partial<
-      Record<TriggerType, Partial<Assessment> & { action: Assessment['action'] }>
-    >,
-  );
+  return createRuleBasedAssessor(policy);
 }

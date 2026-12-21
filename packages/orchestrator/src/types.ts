@@ -150,7 +150,7 @@ export interface Fact {
 }
 
 export interface ArtifactRef {
-  kind: 'table' | 'json' | 'diff' | 'trace' | 'screenshot' | 'report' | 'script';
+  kind: 'table' | 'json' | 'diff' | 'trace' | 'screenshot' | 'video' | 'dom' | 'report' | 'script';
   name: string;
   /** 引用（本地路径、URL 或 ID），不是内容本身 */
   uri?: string;

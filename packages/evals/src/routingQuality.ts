@@ -148,12 +148,26 @@ export const SCOPED_GATE_CONTEXT: GateContext = {
  * 注意 `doc_changed` / `user_command` 两条**不指定工作台**：
  * 需求变更归功能测试台（M4 才有），人工指令归订阅者——
  * 现在就写死一个归属等于编造事实。
+ *
+ * `dispatch:ci-failure-ui` 是 M3 新增的一条：**同一类事件按事实分派**——
+ * 标了 target=ui 的失败去 UI 台（浏览器里才查得出来），其余去接口台。
  */
 export const DISPATCH_CASES: DispatchCase[] = [
   {
     id: 'dispatch:ci-failure',
     trigger: makeTrigger({ id: 'd1', idempotencyKey: 'd1', threadKey: 'feature:login' }),
     expected: { action: 'open_ticket', kind: 'execute', workbench: 'api' },
+  },
+  {
+    // UI 失败：同类事件按 labels.target 分派到 UI 自动化台
+    id: 'dispatch:ci-failure-ui',
+    trigger: makeTrigger({
+      id: 'd1u',
+      idempotencyKey: 'd1u',
+      threadKey: 'feature:login',
+      labels: { target: 'ui' },
+    }),
+    expected: { action: 'open_ticket', kind: 'execute', workbench: 'ui-automation' },
   },
   {
     id: 'dispatch:ci-failure-another-case',

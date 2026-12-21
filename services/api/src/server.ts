@@ -42,6 +42,7 @@ import {
 import {
   createApiWorkers,
   createOrchestrator,
+  createUiWorkers,
   parseTrigger,
   type OrchestratorBundle,
 } from "./orchestrator.js";
@@ -141,24 +142,33 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     sink: { publish: (event) => eventSink.publish(event) },
   });
 
+  /**
+   * 编排面的人工确认通道（接口台与 UI 台共用一条）。
+   *
+   * 编排面**不阻塞**：登记待确认即可，人批了再重跑那张票。
+   * 一条 CI 失败不能把 webhook 挂住两分钟——那是会话面的做法。
+   */
+  const approvalChannel = {
+    request: async (req: { action: string; target: string; detail: string }) => {
+      approvals.register(req);
+      return "rejected" as const;
+    },
+    register: (req: { action: string; target: string; detail: string }) => approvals.register(req),
+    approvedFor: (target: string) => approvals.approvedFor(target),
+  };
+
   const orchestrator =
     opts.orchestrator ??
     createOrchestrator({
       store: state.store,
       assessor: createAssessor({ providerFactory }),
-      // 缺省 Worker 族 = 接口测试台（真实工具链），每条 Thread 一份现场
-      workers: createApiWorkers({
-        approval: {
-          // 编排面**不阻塞**：登记待确认即可，人批了再重跑那张票。
-          // 一条 CI 失败不能把 webhook 挂住两分钟——那是会话面的做法。
-          request: async (req) => {
-            approvals.register(req);
-            return "rejected";
-          },
-          register: (req) => approvals.register(req),
-          approvedFor: (target) => approvals.approvedFor(target),
-        },
-      }).workers,
+      // 缺省 Worker 族 = 接口测试台（真实工具链）+ UI 自动化台（端侧执行），
+      // 每条 Thread 一份现场
+      workers: [
+        ...createApiWorkers({ approval: approvalChannel }).workers,
+        // UI 台：服务端不跑浏览器，只下发任务、等端侧回报
+        ...createUiWorkers({ runner: state.runner, approval: approvalChannel }).workers,
+      ],
     });
   eventSink = orchestrator.log;
   const app = Fastify({ logger: opts.logger ?? false });
@@ -511,7 +521,7 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
 
   const runner = state.runner;
   const runnerDisabled = {
-    error: "runner registry 未启用：设置 QDESK_STATE_DB 指向一个状态库文件",
+    error: "runner registry 未启用：状态层初始化失败",
   };
 
   app.post<{ Body: { id?: unknown; capabilities?: unknown; capacity?: unknown } }>(
@@ -579,20 +589,31 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
 
   app.post<{
     Params: { id: string };
-    Body: { status?: unknown; summary?: unknown; artifacts?: unknown; facts?: unknown };
+    Body: { status?: unknown; summary?: unknown; artifacts?: unknown; facts?: unknown; outcome?: unknown; meta?: unknown };
   }>("/runner/tasks/:id/result", async (req, reply) => {
     if (!runner) return reply.code(503).send(runnerDisabled);
     const status = req.body?.status === "ok" ? "ok" : "error";
     const summary = typeof req.body?.summary === "string" ? req.body.summary : "";
     const artifacts = Array.isArray(req.body?.artifacts)
-      ? (req.body.artifacts as { kind: string; name: string; uri?: string; bytes?: number }[])
+      ? (req.body.artifacts as { kind: string; name: string; uri?: string; bytes?: number; summary?: string }[])
       : undefined;
     const facts = Array.isArray(req.body?.facts)
       ? (req.body.facts as { statement: string; source: string }[])
       : undefined;
+    const outcome =
+      req.body?.outcome === "passed" ||
+      req.body?.outcome === "failed" ||
+      req.body?.outcome === "blocked" ||
+      req.body?.outcome === "inconclusive"
+        ? req.body.outcome
+        : undefined;
+    const meta =
+      typeof req.body?.meta === "object" && req.body.meta !== null
+        ? (req.body.meta as Record<string, unknown>)
+        : undefined;
     const task =
       status === "ok"
-        ? await runner.complete(req.params.id, { status: "ok", summary, artifacts, facts })
+        ? await runner.complete(req.params.id, { status: "ok", summary, artifacts, facts, outcome, meta })
         : await runner.fail(req.params.id, summary);
     if (!task) return reply.code(404).send({ error: "task not found" });
     return { task };

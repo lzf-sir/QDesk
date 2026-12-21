@@ -66,11 +66,14 @@ QDesk/
 │   ├── providers/             # LLM 提供商适配
 │   ├── test-core/             # ★ 测试领域模型：接口清单、用例、断言、执行、报告
 │   ├── api-workbench/         # ★ 接口测试工作台：工具集 + Worker（闭环单票）+ 失败归因
-│   ├── ui-automation/         # Playwright 引擎封装（规划）
-│   ├── evals/                 # 评测与质量门禁（规划）
+│   ├── ui-automation/         # ★ UI 自动化工作台：结构化用例 → 端侧浏览器执行 → 证据引用 → 失败归因
+│   │                          #   （Playwright 驱动 / 模拟驱动、执行器、归因、Worker）
 │   └── ui/                    # 共享 UI 组件（含任务看板）
 ├── tools/
-│   └── runner-daemon.ts       # ★ 端侧执行守护进程参考实现（跑在用户机器上）
+│   ├── runner-daemon.ts       # ★ 端侧执行守护进程参考实现（跑在用户机器上）
+│   ├── runner-exec.ts         # ★ 端侧任务执行实现（守护进程与演示共用同一份）
+│   ├── demo-closed-loop.ts    # ★ 演示：M2.5 事件驱动闭环（pnpm demo:loop）
+│   └── demo-ui-loop.ts        # ★ 演示：M3 UI 自动化闭环（pnpm demo:ui）
 └── services/
     └── api/                   # Fastify：会话面 + v2 编排面（/triggers、/threads、/events、/runner/*）
 ```
@@ -168,4 +171,7 @@ POST /ci/failures → 负载适配（GitHub/GitLab/通用）→ Trigger（幂等
 `agent-core` 全双工扩展、SQLite 状态层、端侧守护进程（离线挂起/上线续做）、任务看板 UI、批处理收益基准；
 **M2.5 已验证**：事件驱动闭环（CI 负载 → Trigger → 两级过滤 → 开票 → api Worker 真实执行 → 结论回看板）、
 授权票据（生产环境 `external` → 零请求 + 批准后重跑）、路由质量评测（Fast Path + 分派三元组，带对照）；
-**规划**：各工作台真实工具集、缺陷单对接、归因评测集、多租户。
+**M3 已验证**：UI 自动化台闭环（CI UI 失败 → 按事实分派到 UI 台 → 端侧守护进程真 HTTP 执行 → 证据引用回看板）、
+端侧在线探测与结果等待、离线挂起/上线续做、生产红线在 UI 台同样零下发、
+模拟执行降级为 `inconclusive`（不冒充通过）；
+**规划**：Playwright 真实浏览器路径的实测（需装浏览器内核）、看板 UI 展示证据、缺陷单对接、归因评测集、多租户。

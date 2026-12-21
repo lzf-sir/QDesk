@@ -133,15 +133,17 @@ describe("端侧执行守护进程", () => {
     expect(missing.statusCode).toBe(404);
   });
 
-  it("未启用状态库 → 503（明确告知原因）", async () => {
+  it("未设状态库 → 登记簿仍然可用（M3 起内存模式也建），只是不持久", async () => {
     const s = makeApp(false);
     const res = await s.inject({
       method: "POST",
       url: "/runner/heartbeat",
       payload: { id: "r-1" },
     });
-    expect(res.statusCode).toBe(503);
-    expect(res.json().error).toContain("QDESK_STATE_DB");
+    // M3 起内存模式也建 RunnerRegistry：
+    // 否则开发期根本没有任务队列，「端侧执行」这条链路在本地根本跑不起来。
+    expect(res.statusCode).toBe(200);
+    expect(res.json().runner.id).toBe("r-1");
   });
 });
 

@@ -51,6 +51,7 @@ export {
   looksAutomated,
   projectOf,
   type Assessor,
+  type AssessorRule,
   type GateContext,
   type GateRule,
 } from './filters.js';
@@ -113,6 +114,7 @@ export {
 
 export {
   defaultRoutePolicy,
+  isUiFailureTrigger,
   policyAssessor,
   type RoutePolicy,
   type RouteRule,
