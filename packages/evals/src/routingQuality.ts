@@ -282,6 +282,25 @@ export const DISPATCH_CASES: DispatchCase[] = [
   },
 ];
 
+/**
+ * 对照策略：把所有可动作事件都判成 ignore。
+ *
+ * 它是这套指标的**可信度锚点**：任何指标都必须在坏策略下塌下去，
+ * 否则「100% 准确率」只是自我表扬。
+ */
+export function controlAssessor(): Assessor {
+  return policyAssessor({
+    test_failed: { action: 'ignore', reason: '对照：坏策略' },
+    pr_opened: { action: 'ignore', reason: '对照：坏策略' },
+    spec_changed: { action: 'ignore', reason: '对照：坏策略' },
+    doc_changed: { action: 'ignore', reason: '对照：坏策略' },
+    test_result: { action: 'ignore', reason: '对照：坏策略' },
+    regression_due: { action: 'ignore', reason: '对照：坏策略' },
+    defect_returned: { action: 'ignore', reason: '对照：坏策略' },
+    user_command: { action: 'ignore', reason: '对照：坏策略' },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // ① Fast Path 判定质量
 // ---------------------------------------------------------------------------

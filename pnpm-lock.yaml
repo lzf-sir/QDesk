@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@qdesk/evals':
+        specifier: workspace:*
+        version: link:packages/evals
       '@qdesk/functional-workbench':
         specifier: workspace:*
         version: link:packages/functional-workbench
@@ -17,6 +20,9 @@ importers:
       '@qdesk/ui-automation':
         specifier: workspace:*
         version: link:packages/ui-automation
+      orchestrator:
+        specifier: workspace:*
+        version: link:packages/orchestrator
     devDependencies:
       '@types/node':
         specifier: ^22.0.0

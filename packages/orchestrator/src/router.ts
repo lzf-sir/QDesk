@@ -17,6 +17,14 @@ import {
   type Assessor,
   type GateContext,
 } from './filters.js';
+import {
+  Watchdog,
+  defaultWatchdogChecks,
+  type WatchdogCheck,
+  type WatchdogContext,
+  type WatchdogEvent,
+  type WatchdogFinding,
+} from './watchdog.js';
 import type { OrchestratorStore } from './store.js';
 import type {
   Assessment,
@@ -58,7 +66,35 @@ export interface IngestOutcome {
   rule?: string;
   threadId?: string;
   ticketId?: string;
+  /** 本次事件开出的全部票据（订阅直通可能开多张） */
+  ticketIds?: string[];
   notifications: Notification[];
+}
+
+/** 一次派发的结果 */
+export interface DispatchResult {
+  ticket: Ticket;
+  report: WorkerReport;
+  note: Notification;
+}
+
+/** 巡检结果 */
+export interface WatchdogSweepResult {
+  findings: WatchdogFinding[];
+  stormMode: boolean;
+  checkedAt: string;
+}
+
+/** 在飞的票据（执行中）：Watchdog 观察「是否卡住」的对象 */
+export interface InFlightTicket {
+  workerId: string;
+  ticketId: string;
+  threadId: string;
+  startedAt: string;
+  /** 最近一次有实质进展的时间 */
+  lastProgressAt: string;
+  /** 最近的工具调用指纹（识别原地打转） */
+  calls: string[];
 }
 
 export interface RouterDeps {
@@ -83,6 +119,12 @@ export interface RouterDeps {
    * 典型用途：目标是生产环境时把强度抬到 `external`（无自动执行路径）。
    */
   intensityOf?: (trigger: Trigger) => MandateIntensity | undefined;
+  /** Watchdog 检查组（缺省：无进展 / 原地打转 / 票据卡住 / 事件风暴 / 基础设施故障） */
+  watchdogChecks?: WatchdogCheck[];
+  /** 事件风暴的基线速率（每分钟）；缺省 DEFAULT_BASELINE_TRIGGER_RATE */
+  baselineTriggerRate?: number;
+  /** 巡检时回看的事件条数（环形缓冲区容量） */
+  eventBufferSize?: number;
 }
 
 const ID_PREFIX = {
@@ -90,6 +132,13 @@ const ID_PREFIX = {
   ticket: 'tkt',
   mandate: 'mdt',
 } as const;
+
+/**
+ * 事件风暴判定的默认基线：每分钟 30 条。
+ *
+ * 超过基线的若干倍就进入风暴模式——**暂缓**批量研判，而不是丢弃事件。
+ */
+export const DEFAULT_BASELINE_TRIGGER_RATE = 30;
 
 export class Router {
   private readonly store: OrchestratorStore;
@@ -109,6 +158,26 @@ export class Router {
   private pending: Trigger[] = [];
   private counter = 0;
 
+  /** Watchdog：定时巡检的控制回路 */
+  private readonly watchdog: Watchdog;
+  private readonly baselineTriggerRate: number;
+  private readonly eventBufferSize: number;
+
+  /** 正在执行的票据：Watchdog 判断「卡死」的对象 */
+  private readonly inFlight = new Map<string, InFlightTicket>();
+  /** 最近的事件（环形缓冲区）：Watchdog 的观察窗 */
+  private readonly eventBuffer: WatchdogEvent[] = [];
+  /** 事件风暴模式：暂缓 Slow Path 批量研判 */
+  private stormMode = false;
+  /** 风暴模式已通知过（避免每次 flush 都刷一条事件） */
+  private stormNotified = false;
+  /** 最近一次巡检的发现 */
+  private lastFindings: WatchdogFinding[] = [];
+  /** 上次巡检时间（只看之后的新问题） */
+  private lastSweepAt?: string;
+  /** 事件到达时刻（算速率用） */
+  private readonly triggerTimes: number[] = [];
+
   constructor(deps: RouterDeps) {
     this.store = deps.store;
     this.workers = deps.workers;
@@ -122,6 +191,9 @@ export class Router {
     this.facts = [...(deps.knownFacts ?? [])];
     this.defaultIntensity = deps.defaultIntensity ?? 'execute';
     this.intensityOf = deps.intensityOf;
+    this.watchdog = new Watchdog(deps.watchdogChecks ?? defaultWatchdogChecks());
+    this.baselineTriggerRate = deps.baselineTriggerRate ?? DEFAULT_BASELINE_TRIGGER_RATE;
+    this.eventBufferSize = deps.eventBufferSize ?? 200;
   }
 
   // -------------------------------------------------------------------------
@@ -148,26 +220,35 @@ export class Router {
     }
 
     await this.store.saveTrigger(trigger);
+    this.noteTriggerArrival();
 
     // 订阅直通：已有 Thread 且有订阅者 → 程序直通，不经 Router 推理
     const thread = await this.resolveThread(trigger.threadKey, trigger.title);
     const subscribers = await this.store.subscribers(thread.id);
     if (subscribers.length > 0) {
       await this.attachTrigger(thread, trigger);
-      const delivered = await this.deliverToSubscribers(subscribers, trigger);
+      // 直通 = **真的执行**：每个订阅 Worker 各开一张票并当场跑完。
+      // 这里**不调用语义层**——订阅就是人已经表过态了。
+      const delivery = await this.deliverToSubscribers(subscribers, thread, trigger);
       this.publish(
         'trigger_received',
-        { verdict: 'passthrough', rule: gate.rule, delivered },
+        {
+          verdict: 'passthrough',
+          rule: gate.rule,
+          delivered: delivery.delivered,
+          ticketIds: delivery.ticketIds,
+        },
         trigger,
         thread.id,
       );
       return {
         triggerId: trigger.id,
         verdict: 'passthrough',
-        reason: `已订阅 Thread，直通投递给 ${delivered} 个 Worker`,
+        reason: `已订阅 Thread，直通投递给 ${delivery.delivered} 个 Worker`,
         rule: gate.rule,
         threadId: thread.id,
-        notifications: [],
+        ticketIds: delivery.ticketIds,
+        notifications: delivery.notes,
       };
     }
 
@@ -192,6 +273,20 @@ export class Router {
    */
   async flush(): Promise<IngestOutcome[]> {
     if (this.pending.length === 0) return [];
+    // 事件风暴：暂缓批量研判。
+    // **事件不丢弃**——它们留在积压队列里，风暴解除后照常处理。
+    if (this.stormMode) {
+      if (!this.stormNotified) {
+        this.stormNotified = true;
+        this.publish('watchdog', {
+          check: 'event-storm',
+          action: 'defer-slow-path',
+          pending: this.pending.length,
+          reason: '事件风暴：暂缓 Slow Path 批量研判（事件已保留，不丢弃）',
+        });
+      }
+      return [];
+    }
     const batch = this.pending;
     this.pending = [];
 
@@ -234,10 +329,12 @@ export class Router {
         const subscribers = await this.store.subscribers(thread.id);
         if (subscribers.length > 0) {
           await this.attachTrigger(thread, trigger);
-          const delivered = await this.deliverToSubscribers(subscribers, trigger);
+          const delivery = await this.deliverToSubscribers(subscribers, thread, trigger);
           return {
-            ...this.outcome(trigger, 'passthrough', `直通 ${delivered} 个 Worker`),
+            ...this.outcome(trigger, 'passthrough', `直通 ${delivery.delivered} 个 Worker`),
             threadId: thread.id,
+            ticketIds: delivery.ticketIds,
+            notifications: delivery.notes,
           };
         }
         return this.outcome(trigger, 'ignored', '研判要求直通但该 Thread 无订阅者');
@@ -262,102 +359,15 @@ export class Router {
       };
     }
 
-    // Mandate：把审批红线变成可下发的授权票据
-    const mandate: Mandate = {
-      id: this.newId(ID_PREFIX.mandate),
-      scope: this.scopeOf(trigger, worker),
-      intensity: this.intensityFor(trigger),
-      policyVersion: 'v1',
-    };
-    await this.store.saveMandate(mandate);
-
-    const ts = this.now();
-    const ticket: Ticket = {
-      id: this.newId(ID_PREFIX.ticket),
-      threadId: thread.id,
-      title: trigger.title,
-      kind,
-      status: 'open',
-      mandateId: mandate.id,
-      assignee: worker.id,
-      triggerId: trigger.id,
-      createdAt: ts,
-      updatedAt: ts,
-    };
-    await this.store.saveTicket(ticket);
-    thread.ticketIds.push(ticket.id);
-    thread.updatedAt = ts;
-    await this.store.saveThread(thread);
-
-    this.publish(
-      'ticket_opened',
-      { title: ticket.title, kind, workbench: worker.workbench },
-      trigger,
-      thread.id,
-      ticket.id,
-    );
-    this.publish(
-      'dispatched',
-      { workerId: worker.id, mandateId: mandate.id, workbench: worker.workbench },
-      trigger,
-      thread.id,
-      ticket.id,
-    );
-
-    // 执行
-    let report: WorkerReport;
-    try {
-      report = await worker.execute(ticket, trigger, mandate);
-    } catch (err) {
-      report = {
-        summary: `执行失败：${err instanceof Error ? err.message : String(err)}`,
-        outcome: 'blocked',
-        needsHuman: true,
-        question: 'Worker 执行异常，是否重试或换执行环境？',
-      };
-    }
-
-    ticket.status = 'ended';
-    ticket.updatedAt = this.now();
-    // 把 Worker 的结论写回 Ticket：看板的「待办」与状态徽标都从这里取
-    ticket.outcome = report.outcome;
-    ticket.summary = report.summary;
-    ticket.needsHuman = report.needsHuman === true;
-    ticket.question = report.question;
-    await this.store.saveTicket(ticket);
-
-    // Worker 汇报的事实回写全局事实视图（链式召回的原料）
-    for (const fact of report.facts ?? []) {
-      this.rememberFact(`${fact.statement}（来源：${fact.source}）`);
-    }
-
-    this.publish(
-      'ticket_closed',
-      { outcome: report.outcome, summary: report.summary, needsHuman: report.needsHuman === true },
-      trigger,
-      thread.id,
-      ticket.id,
-    );
-
-    const note = notification(this.renderReport(report), this.channel, {
-      threadId: thread.id,
-      ticketId: ticket.id,
-    });
-    this.publish(
-      'notify',
-      { channel: note.channel, text: note.text, wordCount: note.wordCount },
-      trigger,
-      thread.id,
-      ticket.id,
-    );
-
+    const result = await this.dispatch(worker, thread, trigger, kind);
     return {
       triggerId: trigger.id,
       verdict: 'dispatched',
-      reason: report.summary,
+      reason: result.report.summary,
       threadId: thread.id,
-      ticketId: ticket.id,
-      notifications: [note],
+      ticketId: result.ticket.id,
+      ticketIds: [result.ticket.id],
+      notifications: [result.note],
     };
   }
 
@@ -391,19 +401,13 @@ export class Router {
     await this.store.saveTicket(ticket);
     this.publish('dispatched', { workerId: worker.id, retry: true }, trigger, ticket.threadId, ticket.id);
 
-    let report: WorkerReport;
-    try {
-      report = await worker.execute(ticket, trigger, mandate);
-    } catch (err) {
-      report = {
-        summary: `执行失败：${err instanceof Error ? err.message : String(err)}`,
-        outcome: 'blocked',
-        needsHuman: true,
-        question: 'Worker 执行异常，是否重试或换执行环境？',
-      };
-    }
+    const report = await this.runWorker(worker, ticket, trigger, mandate);
 
-    ticket.status = 'ended';
+    // Watchdog 若在执行期间挂起了这张票，迟到的结论**不能**把它改回 ended：
+    // 挂起是「请人来看」的信号，不该被一次迟到的成功盖掉。
+    const latest = await this.store.getTicket(ticket.id);
+    const suspended = latest?.status === 'suspended';
+    if (!suspended) ticket.status = 'ended';
     ticket.updatedAt = this.now();
     ticket.outcome = report.outcome;
     ticket.summary = report.summary;
@@ -436,6 +440,138 @@ export class Router {
     );
 
     return { ok: true, ticket, report };
+  }
+
+  // -------------------------------------------------------------------------
+  // Watchdog：系统之外的控制回路（终于接上了）
+  // -------------------------------------------------------------------------
+
+  /**
+   * 巡检一次：看住「在飞的票」与「最近的事件」。
+   *
+   * 旧实现里 Watchdog 是个孤岛——检查写得挺好，却**从来没人调用它**。
+   * 现在它由服务层定时驱动，并且**会真的动手**：
+   *   卡住的票 → 挂起 + 通知人工（不等 Worker 自己醒）
+   *   事件风暴 → 进入风暴模式，暂缓批量研判（事件不丢）
+   *   基础设施故障 → 上报
+   */
+  async sweepWatchdog(opts: { now?: string } = {}): Promise<WatchdogSweepResult> {
+    const now = opts.now ?? this.now();
+    const unfinished = await this.store.listUnfinishedTickets();
+    const ctx: WatchdogContext = {
+      now,
+      workers: [...this.inFlight.values()].map((f) => ({
+        workerId: f.workerId,
+        ticketId: f.ticketId,
+        startedAt: f.startedAt,
+        lastProgressAt: f.lastProgressAt,
+        recentCalls: f.calls,
+      })),
+      tickets: unfinished.map((t) => ({
+        id: t.id,
+        threadId: t.threadId,
+        assignee: t.assignee,
+        status: t.status,
+        updatedAt: t.updatedAt,
+      })),
+      events: [...this.eventBuffer],
+      since: this.lastSweepAt,
+      triggerRatePerMinute: this.triggerRatePerMinute(now),
+      baselineTriggerRate: this.baselineTriggerRate,
+    };
+
+    const findings = await this.watchdog.sweep(ctx);
+    this.lastFindings = findings;
+    this.lastSweepAt = now;
+
+    for (const finding of findings) {
+      await this.applyWatchdogFinding(finding, now);
+    }
+
+    // 风暴解除：速率回落到基线以下就恢复批量研判
+    const stillStorm = findings.some((f) => f.check === 'event-storm');
+    if (this.stormMode && !stillStorm) {
+      this.stormMode = false;
+      this.stormNotified = false;
+      this.publish('watchdog', { check: 'event-storm', action: 'storm-cleared' });
+    }
+
+    return { findings, stormMode: this.stormMode, checkedAt: now };
+  }
+
+  /** 最近一次巡检的发现 */
+  watchdogFindings(): WatchdogFinding[] {
+    return [...this.lastFindings];
+  }
+
+  /** 当前是否处于事件风暴模式（暂缓批量研判） */
+  isStormMode(): boolean {
+    return this.stormMode;
+  }
+
+  /** 执行一条发现对应的动作（真动手，不是只报告） */
+  private async applyWatchdogFinding(finding: WatchdogFinding, now: string): Promise<void> {
+    if (finding.check === 'stalled-ticket') {
+      await this.suspendTicket(finding, now);
+      return;
+    }
+    if (finding.check === 'event-storm') {
+      if (!this.stormMode) {
+        this.stormMode = true;
+        this.stormNotified = false;
+      }
+      this.publish('watchdog', {
+        check: finding.check,
+        severity: finding.severity,
+        verdict: finding.verdict,
+        action: 'enter-storm-mode',
+      });
+      return;
+    }
+    this.publish('watchdog', {
+      check: finding.check,
+      severity: finding.severity,
+      verdict: finding.verdict,
+      action: finding.action ?? 'report',
+    });
+  }
+
+  /** 把卡住的票挂起，并通知人工 */
+  private async suspendTicket(finding: WatchdogFinding, now: string): Promise<void> {
+    const ticketId = finding.subject?.ticketId;
+    if (!ticketId) return;
+    const ticket = await this.store.getTicket(ticketId);
+    if (!ticket || ticket.status !== 'open') return;
+    ticket.status = 'suspended';
+    ticket.suspendedReason = finding.verdict;
+    ticket.needsHuman = true;
+    ticket.question = `票据 ${ticket.id} 被 Watchdog 挂起：${finding.verdict}。请人工确认后重跑。`;
+    ticket.updatedAt = now;
+    await this.store.saveTicket(ticket);
+    this.publish(
+      'watchdog',
+      {
+        check: finding.check,
+        severity: finding.severity,
+        verdict: finding.verdict,
+        action: 'suspend-ticket',
+        ticketId: ticket.id,
+      },
+      undefined,
+      ticket.threadId,
+      ticket.id,
+    );
+    const note = notification(`Watchdog 挂起票据 ${ticket.id}：${finding.verdict}`, this.channel, {
+      threadId: ticket.threadId,
+      ticketId: ticket.id,
+    });
+    this.publish(
+      'notify',
+      { channel: note.channel, text: note.text, wordCount: note.wordCount },
+      undefined,
+      ticket.threadId,
+      ticket.id,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -536,13 +672,195 @@ export class Router {
     return [...scope];
   }
 
-  /** 直通：把事件投递给订阅 Worker（真实实现里会调用 Worker 的异步入口） */
-  private async deliverToSubscribers(subscribers: string[], trigger: Trigger): Promise<number> {
+  /**
+   * 开票 → 执行 → 收束 → 通知。研判分派与订阅直通**共用**这一条路径。
+   *
+   * 抽出来的原因很直接：直通如果另走一套逻辑，两条路迟早会长歪——
+   * 而「直通」历史上就是这么长歪的（只数个数，从不执行）。
+   */
+  private async dispatch(
+    worker: WorkerRuntime,
+    thread: Thread,
+    trigger: Trigger,
+    kind: TicketKind,
+  ): Promise<DispatchResult> {
+    // Mandate：把审批红线变成可下发的授权票据
+    const mandate: Mandate = {
+      id: this.newId(ID_PREFIX.mandate),
+      scope: this.scopeOf(trigger, worker),
+      intensity: this.intensityFor(trigger),
+      policyVersion: 'v1',
+    };
+    await this.store.saveMandate(mandate);
+
+    const ts = this.now();
+    const ticket: Ticket = {
+      id: this.newId(ID_PREFIX.ticket),
+      threadId: thread.id,
+      title: trigger.title,
+      kind,
+      status: 'open',
+      mandateId: mandate.id,
+      assignee: worker.id,
+      triggerId: trigger.id,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    await this.store.saveTicket(ticket);
+    if (!thread.ticketIds.includes(ticket.id)) thread.ticketIds.push(ticket.id);
+    thread.updatedAt = ts;
+    await this.store.saveThread(thread);
+
+    this.publish(
+      'ticket_opened',
+      { title: ticket.title, kind, workbench: worker.workbench },
+      trigger,
+      thread.id,
+      ticket.id,
+    );
+    this.publish(
+      'dispatched',
+      { workerId: worker.id, mandateId: mandate.id, workbench: worker.workbench },
+      trigger,
+      thread.id,
+      ticket.id,
+    );
+
+    const report = await this.runWorker(worker, ticket, trigger, mandate);
+
+    // 挂起优先于收束：Watchdog 挂起的票，不能被迟到的结论改回 ended
+    const latest = await this.store.getTicket(ticket.id);
+    const suspended = latest?.status === 'suspended';
+    if (!suspended) ticket.status = 'ended';
+    ticket.updatedAt = this.now();
+    // 把 Worker 的结论写回 Ticket：看板的「待办」与状态徽标都从这里取
+    ticket.outcome = report.outcome;
+    ticket.summary = report.summary;
+    ticket.needsHuman = report.needsHuman === true;
+    ticket.question = report.question;
+    await this.store.saveTicket(ticket);
+
+    // Worker 汇报的事实回写全局事实视图（链式召回的原料）
+    for (const fact of report.facts ?? []) {
+      this.rememberFact(`${fact.statement}（来源：${fact.source}）`);
+    }
+
+    this.publish(
+      'ticket_closed',
+      {
+        outcome: report.outcome,
+        summary: report.summary,
+        needsHuman: report.needsHuman === true,
+        suspended,
+      },
+      trigger,
+      thread.id,
+      ticket.id,
+    );
+
+    const note = notification(this.renderReport(report), this.channel, {
+      threadId: thread.id,
+      ticketId: ticket.id,
+    });
+    this.publish(
+      'notify',
+      { channel: note.channel, text: note.text, wordCount: note.wordCount },
+      trigger,
+      thread.id,
+      ticket.id,
+    );
+
+    return { ticket, report, note };
+  }
+
+  /**
+   * 执行 Worker，并在执行期间登记「在飞」与进展。
+   *
+   * 进展上报通道（ctx.reportProgress）是 Watchdog 唯一能区分
+   * 「在推进」与「卡死」的地方——只看出租时间不够。
+   */
+  private async runWorker(
+    worker: WorkerRuntime,
+    ticket: Ticket,
+    trigger: Trigger,
+    mandate?: Mandate,
+  ): Promise<WorkerReport> {
+    const startedAt = this.now();
+    const flight: InFlightTicket = {
+      workerId: worker.id,
+      ticketId: ticket.id,
+      threadId: ticket.threadId,
+      startedAt,
+      lastProgressAt: startedAt,
+      calls: [],
+    };
+    this.inFlight.set(ticket.id, flight);
+    try {
+      const report = await worker.execute(ticket, trigger, mandate, {
+        reportProgress: (progress) => {
+          if (progress.lastProgressAt) flight.lastProgressAt = progress.lastProgressAt;
+          if (progress.calls?.length) {
+            flight.calls = [...flight.calls, ...progress.calls].slice(-32);
+          }
+        },
+      });
+      if (report.progress?.calls?.length) {
+        flight.calls = [...flight.calls, ...report.progress.calls].slice(-32);
+      }
+      if (report.progress?.lastProgressAt) flight.lastProgressAt = report.progress.lastProgressAt;
+      return report;
+    } catch (err) {
+      // 执行异常 = 基础设施故障信号：写进事件流，让 Watchdog 看得见
+      this.publish(
+        'watchdog',
+        {
+          code: 'INFRA_WORKER_THROW',
+          workerId: worker.id,
+          ticketId: ticket.id,
+          message: err instanceof Error ? err.message : String(err),
+        },
+        trigger,
+        ticket.threadId,
+        ticket.id,
+      );
+      return {
+        summary: `执行失败：${err instanceof Error ? err.message : String(err)}`,
+        outcome: 'blocked',
+        needsHuman: true,
+        question: 'Worker 执行异常，是否重试或换执行环境？',
+      };
+    } finally {
+      this.inFlight.delete(ticket.id);
+    }
+  }
+
+  /**
+   * 订阅直通：**真的执行**。
+   *
+   * 旧实现只数了「有几个订阅者」，从没调用过 Worker——
+   * 事件回执写着「直通投递给 N 个 Worker」，实际什么都没发生。
+   * 假的工作比没有工作更糟：它让人以为闭环已经成立。
+   *
+   * 现在每个订阅 Worker 各开一张票（kind=execute）并当场跑完；
+   * 订阅者不在 Worker 注册表里 → 不计入 delivered（如实报告，不假装投递过）。
+   */
+  private async deliverToSubscribers(
+    subscribers: string[],
+    thread: Thread,
+    trigger: Trigger,
+  ): Promise<{ delivered: number; ticketIds: string[]; notes: Notification[] }> {
+    const ticketIds: string[] = [];
+    const notes: Notification[] = [];
     let delivered = 0;
     for (const id of subscribers) {
-      if (this.workers.some((w) => w.id === id)) delivered += 1;
+      const worker = this.workers.find((w) => w.id === id);
+      if (!worker) continue;
+      const result = await this.dispatch(worker, thread, trigger, 'execute');
+      delivered += 1;
+      ticketIds.push(result.ticket.id);
+      notes.push(result.note);
     }
-    return delivered;
+    return { delivered, ticketIds, notes };
   }
 
   /** 把 Worker 结论渲染成人类可读的一行结论（按信道裁剪） */
@@ -565,13 +883,39 @@ export class Router {
     threadId?: string,
     ticketId?: string,
   ): void {
-    this.sink?.publish({
+    const event = {
       type,
       ts: this.now(),
       payload,
       threadId,
       ticketId,
       triggerId: trigger?.id,
-    });
+    };
+    // 环形缓冲区：Watchdog 巡检回看最近的事件
+    this.eventBuffer.push(event);
+    if (this.eventBuffer.length > this.eventBufferSize) {
+      this.eventBuffer.splice(0, this.eventBuffer.length - this.eventBufferSize);
+    }
+    this.sink?.publish(event);
+  }
+
+  /** 记一笔事件到达时刻（算速率用） */
+  private noteTriggerArrival(): void {
+    const at = Date.parse(this.now());
+    if (!Number.isFinite(at)) return;
+    this.triggerTimes.push(at);
+    if (this.triggerTimes.length > 600) this.triggerTimes.splice(0, this.triggerTimes.length - 600);
+  }
+
+  /** 最近一分钟的事件到达速率（每分钟） */
+  private triggerRatePerMinute(now: string): number {
+    const t = Date.parse(now);
+    if (!Number.isFinite(t)) return 0;
+    const window = 60_000;
+    let n = 0;
+    for (const at of this.triggerTimes) {
+      if (at > t - window && at <= t) n += 1;
+    }
+    return n;
   }
 }

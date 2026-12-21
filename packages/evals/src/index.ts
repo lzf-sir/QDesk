@@ -20,6 +20,7 @@ export {
   GATE_CASES,
   SCOPED_GATE_CASES,
   SCOPED_GATE_CONTEXT,
+  controlAssessor,
   evaluateBatchInvariance,
   evaluateGate,
   evaluateRouting,
@@ -33,3 +34,18 @@ export {
   type RoutingDetail,
   type RoutingQualityReport,
 } from './routingQuality.js';
+
+export {
+  checkAgainstBaseline,
+  loadBaseline,
+  measureMetrics,
+  renderGateReport,
+  runQualityGate,
+  type GateBaseline,
+  type GateBaselineCheck,
+  type GateCheckResult,
+  type GateMetric,
+  type GateMetrics,
+  type GateOp,
+  type GateReport,
+} from './qualityGate.js';

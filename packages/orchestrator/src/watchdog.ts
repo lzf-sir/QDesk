@@ -9,7 +9,34 @@
  * Watchdog 看得见改了什么。
  */
 
-import type { OrchestratorEvent } from './types.js';
+import type { OrchestratorEvent, TicketStatus } from './types.js';
+
+/**
+ * Watchdog 观察的事件。
+ *
+ * 刻意**不要求 seq**：Router 侧的环形缓冲区自己维护顺序，
+ * 而 Watchdog 只关心「事件的类型、时间与内容」。带 seq 的
+ * OrchestratorEvent 在结构上依然可以直接传进来。
+ */
+export type WatchdogEvent = Omit<OrchestratorEvent, 'seq'> & { seq?: number };
+
+/**
+ * 发现指向的对象：让巡检能**定位到具体票据/Worker**，
+ * 而不是只给人看一句话——只有能定位，才能自动处置。
+ */
+export interface WatchdogSubject {
+  ticketId?: string;
+  workerId?: string;
+}
+
+/** 还没收束的票据（Watchdog 观察「卡住」的对象） */
+export interface WatchdogTicket {
+  id: string;
+  threadId: string;
+  assignee?: string;
+  status: TicketStatus;
+  updatedAt: string;
+}
 
 export interface WorkerHealth {
   workerId: string;
@@ -25,8 +52,12 @@ export interface WatchdogContext {
   now: string;
   /** 正在执行的 Worker */
   workers: WorkerHealth[];
+  /** 还没收束的票据（开着的票 = 可能卡住了） */
+  tickets?: WatchdogTicket[];
   /** 最近的事件流 */
-  events?: OrchestratorEvent[];
+  events?: WatchdogEvent[];
+  /** 只看这个时间之后的事件（避免把旧问题反复报出来） */
+  since?: string;
   /** Trigger 到达速率（每分钟） */
   triggerRatePerMinute?: number;
   /** 已知的正常基线速率，超过则判为风暴 */
@@ -41,6 +72,8 @@ export interface WatchdogFinding {
   verdict: string;
   /** 建议的介入动作 */
   action?: string;
+  /** 指向的对象（票据/Worker）：处置动作据此定位 */
+  subject?: WatchdogSubject;
 }
 
 export interface WatchdogCheck {
@@ -141,7 +174,10 @@ export function infraErrorCheck(): WatchdogCheck {
     run: (ctx) => {
       const errors = (ctx.events ?? []).filter((e) => {
         const code = String(e.payload?.code ?? '');
-        return e.type === 'watchdog' && code.startsWith('INFRA');
+        if (e.type !== 'watchdog' || !code.startsWith('INFRA')) return false;
+        // 只报本次巡检之后的新问题，否则同一个故障会被反复上报
+        if (ctx.since && e.ts < ctx.since) return false;
+        return true;
       });
       if (errors.length === 0) return [];
       return [
@@ -156,8 +192,43 @@ export function infraErrorCheck(): WatchdogCheck {
   };
 }
 
+/**
+ * 卡住的票据检查：票开着很久没收束。
+ *
+ * 与 `no-progress` 的区别：那个看「Worker 自报没有进展」，
+ * 这个看「**票据本身**一直没结束」——哪怕 Worker 什么也不报，
+ * 这张票挂着不动本身就是异常。
+ */
+export function stalledTicketCheck(t: WatchdogThresholds = DEFAULT_THRESHOLDS): WatchdogCheck {
+  return {
+    name: 'stalled-ticket',
+    run: (ctx) => {
+      const findings: WatchdogFinding[] = [];
+      for (const tk of ctx.tickets ?? []) {
+        const stalled = Date.parse(ctx.now) - Date.parse(tk.updatedAt);
+        if (stalled >= t.stallMs) {
+          findings.push({
+            check: 'stalled-ticket',
+            severity: 'warn',
+            verdict: `票据 ${tk.id} 已 ${Math.round(stalled / 1000)}s 未收束（责任 Worker：${tk.assignee ?? '未知'}）`,
+            action: '挂起该票据并通知人工：Worker 可能已经卡死',
+            subject: { ticketId: tk.id, workerId: tk.assignee },
+          });
+        }
+      }
+      return findings;
+    },
+  };
+}
+
 export function defaultWatchdogChecks(): WatchdogCheck[] {
-  return [noProgressCheck(), repetitiveCallsCheck(), eventStormCheck(), infraErrorCheck()];
+  return [
+    noProgressCheck(),
+    repetitiveCallsCheck(),
+    stalledTicketCheck(),
+    eventStormCheck(),
+    infraErrorCheck(),
+  ];
 }
 
 /** Watchdog：定时驱动的一组检查 */

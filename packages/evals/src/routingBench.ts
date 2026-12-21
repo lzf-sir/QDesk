@@ -13,28 +13,19 @@
  */
 import {
   DISPATCH_CASES,
+  controlAssessor,
   evaluateBatchInvariance,
   evaluateGate,
   evaluateRouting,
   renderRoutingReport,
 } from './routingQuality.js';
-import { policyAssessor } from 'orchestrator';
 
 const gate = evaluateGate();
 const routing = await evaluateRouting();
 const batch = await evaluateBatchInvariance();
 
 // 对照：把所有可动作事件都判成 ignore —— 指标必须塌下去
-const broken = policyAssessor({
-  test_failed: { action: 'ignore', reason: '对照：坏策略' },
-  spec_changed: { action: 'ignore', reason: '对照：坏策略' },
-  pr_opened: { action: 'ignore', reason: '对照：坏策略' },
-  regression_due: { action: 'ignore', reason: '对照：坏策略' },
-  defect_returned: { action: 'ignore', reason: '对照：坏策略' },
-  doc_changed: { action: 'ignore', reason: '对照：坏策略' },
-  user_command: { action: 'ignore', reason: '对照：坏策略' },
-});
-const control = await evaluateRouting(DISPATCH_CASES, { assessor: broken });
+const control = await evaluateRouting(DISPATCH_CASES, { assessor: controlAssessor() });
 
 console.log('## 路由质量');
 console.log('');

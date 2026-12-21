@@ -232,4 +232,33 @@ describe('UI Worker · 输入校验', () => {
     expect(report.outcome).toBe('blocked');
     expect(gateway.enqueued).toHaveLength(0);
   });
+
+  it('批准已被用掉 → 停住，不再下发任务（M5：批一次只放行一次）', async () => {
+    const gateway = new FakeGateway();
+    gateway.result = { status: 'ok', outcome: 'passed', summary: 'ok', meta: { driver: 'playwright' } };
+    let consumeCalls = 0;
+    const worker = makeWorker(gateway, {
+      approval: {
+        request: async () => 'rejected' as const,
+        approvedFor: () => true,
+        consume: () => {
+          consumeCalls += 1;
+          return false; // 批准已经被上一次执行用掉了
+        },
+      },
+    });
+    const prodTrigger: Trigger = {
+      ...trigger,
+      body: JSON.stringify({
+        baseUrl: 'http://prod.test',
+        env: 'prod',
+        cases: [{ id: 'c', title: 'c', steps: [{ kind: 'goto', url: '/' }] }],
+      }),
+    };
+    const report = await worker.execute(ticket, prodTrigger, mandate('external'));
+    expect(consumeCalls).toBe(1);
+    expect(gateway.enqueued).toHaveLength(0);
+    expect(report.outcome).toBe('blocked');
+    expect(report.needsHuman).toBe(true);
+  });
 });

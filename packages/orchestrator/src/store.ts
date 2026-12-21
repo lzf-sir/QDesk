@@ -32,6 +32,13 @@ export interface OrchestratorStore {
   saveTicket(ticket: Ticket): Promise<void>;
   getTicket(id: string): Promise<Ticket | undefined>;
   listTickets(threadId: string): Promise<Ticket[]>;
+  /**
+   * 还没收束的票据（open / suspended）。
+   *
+   * Watchdog 巡检要遍历**全部**没结束的票——只按 Thread 查是不够的，
+   * 卡死的票可能挂在任何一条线索上。
+   */
+  listUnfinishedTickets(): Promise<Ticket[]>;
 
   // --- Mandate ---
   saveMandate(mandate: Mandate): Promise<void>;
@@ -106,6 +113,10 @@ export class InMemoryOrchestratorStore implements OrchestratorStore {
 
   async listTickets(threadId: string): Promise<Ticket[]> {
     return [...this.tickets.values()].filter((t) => t.threadId === threadId);
+  }
+
+  async listUnfinishedTickets(): Promise<Ticket[]> {
+    return [...this.tickets.values()].filter((t) => t.status !== 'ended');
   }
 
   async saveMandate(mandate: Mandate): Promise<void> {

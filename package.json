@@ -9,14 +9,18 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck && tsc --noEmit -p tools/tsconfig.json",
     "daemon": "tsx tools/runner-daemon.ts",
+    "gate": "pnpm --filter @qdesk/evals gate",
     "demo:loop": "tsx tools/demo-closed-loop.ts",
     "demo:ui": "tsx tools/demo-ui-loop.ts",
-    "demo:functional": "tsx tools/demo-functional-loop.ts"
+    "demo:functional": "tsx tools/demo-functional-loop.ts",
+    "demo:m5": "tsx tools/demo-m5-loop.ts"
   },
   "dependencies": {
+    "@qdesk/evals": "workspace:*",
     "@qdesk/state": "workspace:*",
     "@qdesk/ui-automation": "workspace:*",
-    "@qdesk/functional-workbench": "workspace:*"
+    "@qdesk/functional-workbench": "workspace:*",
+    "orchestrator": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

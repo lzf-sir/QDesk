@@ -58,11 +58,12 @@ QDesk/
 │   ├── agent-core/            # 共享 Agent 循环：规划-工具-观察-反思
 │   │                          #   v2 扩展：background 工具 / send / stopTask（全双工）
 │   ├── state/                 # ★ 状态层（存算分离）：SQLite 编排状态 + 守护进程任务队列
-│   ├── evals/                 # ★ 评测：架构收益度量（批处理摊销）、路由质量（分派是否正确）
+│   ├── evals/                 # ★ 评测：架构收益度量（批处理摊销）、路由质量（分派是否正确）、质量门禁（pnpm gate）
 │   ├── orchestrator/          # ★ 编排内核：Router + Worker 双层、事件驱动
 │   │                          #   Trigger/Thread/Ticket/Subscription/Mandate、
 │   │                          #   两级过滤、订阅直通、批处理、Inline&Spill、Watchdog、
 │   │                          #   事件源适配器（CI 负载 → Trigger）、默认路由策略
+│   │                          #   M5：订阅直通真执行、Watchdog 接上运行时（挂起卡住的票 / 风暴暂缓）
 │   ├── providers/             # LLM 提供商适配
 │   ├── test-core/             # ★ 测试领域模型：接口清单、用例、断言、执行、报告
 │   ├── api-workbench/         # ★ 接口测试工作台：工具集 + Worker（闭环单票）+ 失败归因
@@ -75,7 +76,8 @@ QDesk/
 │   ├── runner-exec.ts         # ★ 端侧任务执行实现（守护进程与演示共用同一份）
 │   ├── demo-closed-loop.ts    # ★ 演示：M2.5 事件驱动闭环（pnpm demo:loop）
 │   ├── demo-ui-loop.ts        # ★ 演示：M3 UI 自动化闭环（pnpm demo:ui）
-│   └── demo-functional-loop.ts# ★ 演示：M4 功能测试台闭环（pnpm demo:functional）
+│   ├── demo-functional-loop.ts# ★ 演示：M4 功能测试台闭环（pnpm demo:functional）
+│   └── demo-m5-loop.ts        # ★ 演示：M5 三处修复（pnpm demo:m5）
 └── services/
     └── api/                   # Fastify：会话面 + v2 编排面（/triggers、/threads、/events、/runner/*）
 ```
@@ -148,8 +150,9 @@ POST /ci/failures → 负载适配（GitHub/GitLab/通用）→ Trigger（幂等
 | 模型不可用 | 备用提供商降级 |
 | 上下文超限 | 摘要-裁剪管线 |
 | 不可逆/外部动作 | 拒绝自动执行，等待用户确认 |
-| Worker 长期无进展 | Watchdog 介入：重置上下文 / 换策略 / 挂起任务 |
-| 事件风暴 | Watchdog 收紧 Fast Path 规则 |
+| Worker 长期无进展 | Watchdog 介入：超阈值未收束 → 票据 `suspended` + 通知人工（重置上下文 / 换策略在规划） |
+| Worker 执行异常 | 记 `INFRA_WORKER_THROW` 事件，Watchdog 下轮可见 |
+| 事件风暴 | Watchdog **暂缓**批量研判（事件留在队列不丢，速率回落自动恢复）；收紧 Fast Path 规则在规划 |
 | 设备离线（端侧执行） | 任务挂起（suspended），上线后自动续做 |
 
 ## 9. 分工
@@ -179,4 +182,7 @@ POST /ci/failures → 负载适配（GitHub/GitLab/通用）→ Trigger（幂等
 **M4 已验证**：功能测试台闭环（需求变更 → 功能台解析需求 → 确定性测试点 → 用例 → 回填 → 归因 → 缺陷草稿）、
 需求信息不足时出澄清问题清单而不编造用例、只有失败才开缺陷单（且只产草稿）、
 没人执行过时结论为 `inconclusive` 而非 `passed`、**共享 Thread 聚合**（一条线索上功能台 + 接口台各开一票）；
+**M5 已验证**：订阅直通**真的执行**（旧实现只数订阅者个数）、Watchdog **接上运行时**（挂起卡住的票 /
+迟到结论不覆盖挂起 / 事件风暴暂缓批量研判不丢事件）、审批**一次性 + 有效期**（批一次只放行一次，
+过期作废，`consume()` 用一次即失效）、`pnpm gate` 质量门禁（9 项检查逐条对基线，坏策略对照必须塌下去）；
 **规划**：Playwright 真实浏览器路径的实测（需装浏览器内核）、看板 UI 展示证据、缺陷单对接、归因评测集、多租户。

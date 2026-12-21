@@ -26,7 +26,9 @@ export type {
   Trigger,
   TriggerSource,
   TriggerType,
+  WorkerExecutionContext,
   WorkerOutcome,
+  WorkerProgress,
   WorkerReport,
   WorkerRuntime,
   Workbench,
@@ -63,11 +65,15 @@ export {
 } from './store.js';
 
 export {
+  DEFAULT_BASELINE_TRIGGER_RATE,
   Router,
+  type DispatchResult,
+  type InFlightTicket,
   type IngestOutcome,
   type IngestVerdict,
   type RetryOutcome,
   type RouterDeps,
+  type WatchdogSweepResult,
 } from './router.js';
 
 export {
@@ -86,11 +92,15 @@ export {
   infraErrorCheck,
   noProgressCheck,
   repetitiveCallsCheck,
+  stalledTicketCheck,
   type WatchdogCheck,
   type WatchdogContext,
+  type WatchdogEvent,
   type WatchdogFinding,
   type WatchdogSeverity,
+  type WatchdogSubject,
   type WatchdogThresholds,
+  type WatchdogTicket,
   type WorkerHealth,
 } from './watchdog.js';
 

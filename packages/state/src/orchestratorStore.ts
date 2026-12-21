@@ -211,6 +211,14 @@ export class SqliteOrchestratorStore implements OrchestratorStore {
     return rows.map((r) => ticketFromRow(r as Record<string, unknown>));
   }
 
+  /** 还没收束的票据（open / suspended）：Watchdog 巡检用 */
+  async listUnfinishedTickets(): Promise<Ticket[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM tickets WHERE status != 'ended' ORDER BY created_at ASC")
+      .all();
+    return rows.map((r) => ticketFromRow(r as Record<string, unknown>));
+  }
+
   // --- Mandate ---
 
   async saveMandate(mandate: Mandate): Promise<void> {

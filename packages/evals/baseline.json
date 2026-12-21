@@ -1,0 +1,14 @@
+{
+  "note": "QDesk 质量基线（M5 建立）。pnpm gate 逐条比对：任何一条不满足即非零退出。改动策略/路由后若指标下降，必须先解释清楚再更新这里。",
+  "checks": [
+    { "name": "Fast Path 判定准确率", "metric": "fastPathAccuracy", "op": ">=", "value": 1 },
+    { "name": "分派三元组准确率", "metric": "dispatchAccuracy", "op": ">=", "value": 1 },
+    { "name": "分派动作准确率", "metric": "actionAccuracy", "op": ">=", "value": 1 },
+    { "name": "分派票型准确率", "metric": "kindAccuracy", "op": ">=", "value": 1 },
+    { "name": "工作台归属准确率", "metric": "workbenchAccuracy", "op": ">=", "value": 1 },
+    { "name": "漏开票数量（危险）", "metric": "missedTickets", "op": "<=", "value": 0 },
+    { "name": "误开票数量（噪声）", "metric": "falseAlarms", "op": "<=", "value": 0 },
+    { "name": "批处理不改结论", "metric": "batchStable", "op": "==", "value": true },
+    { "name": "坏策略对照必须塌下去（否则指标无意义）", "metric": "controlAccuracy", "op": "<=", "value": 0.5 }
+  ]
+}

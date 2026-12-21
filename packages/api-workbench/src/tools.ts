@@ -38,6 +38,13 @@ export interface ApprovalRequester {
   register?(input: ApprovalInput): { id: string };
   /** 查有没有针对该目标的**已批准**记录（编排面重跑时用） */
   approvedFor?(target: string): boolean;
+  /**
+   * 消费一次批准：批一次只放行一次执行。
+   *
+   * 没有它就等于「批一次、永久放行」——批准就不再是授权，
+   * 而是一张长期通行证。
+   */
+  consume?(target: string): boolean;
 }
 
 /**
@@ -204,8 +211,10 @@ export function createApiTools(deps: ApiWorkbenchDeps): ToolDef[] {
           }
           const decision = await deps.approval.request({
             action: '向生产环境发送测试请求',
-            target: `${a.baseUrl}（${state.cases.length} 条用例）`,
-            detail: '生产环境请求可能产生真实副作用，必须人工确认',
+            // target 与编排面**完全一致**：同一个目标就是同一个字符串，
+            // 否则人批了 A、机器去查 B，永远对不上。
+            target: a.baseUrl,
+            detail: `生产环境请求可能产生真实副作用，必须人工确认（${state.cases.length} 条用例）`,
           });
           if (decision !== 'approved') {
             throw new Error('生产环境请求未获批准，已拒绝执行');

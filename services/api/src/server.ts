@@ -161,6 +161,8 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     },
     register: (req: { action: string; target: string; detail: string }) => approvals.register(req),
     approvedFor: (target: string) => approvals.approvedFor(target),
+    // 批准一次性：批一次只放行一次执行
+    consume: (target: string) => approvals.consume(target),
   };
 
   const orchestrator =
@@ -459,6 +461,27 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     },
   );
 
+  // ---- Watchdog：系统之外的控制回路 ----
+  //
+  // 巡检不是「打印一下问题」：卡住的票会被**挂起**、事件风暴会**暂缓**批量研判。
+  // 这些动作都在 Router 里执行，这里只负责驱动它、把结果如实报出来。
+
+  /** 手动巡检一次 */
+  app.post("/watchdog/sweep", async () => {
+    const result = await orchestrator.router.sweepWatchdog();
+    return {
+      checkedAt: result.checkedAt,
+      stormMode: result.stormMode,
+      findings: result.findings,
+    };
+  });
+
+  /** 最近一次巡检的发现（看板用） */
+  app.get("/watchdog/findings", async () => ({
+    findings: orchestrator.router.watchdogFindings(),
+    stormMode: orchestrator.router.isStormMode(),
+  }));
+
   /** 批处理：把积压 Trigger 合并成一次语义层研判 */
   // 同时接受 GET：POST 不带请求体时 Fastify 判 415（无 Content-Type），
   // 而这个动作本身就是「立刻处理积压」，用 GET 触发同样自然。
@@ -656,8 +679,16 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     : null;
   sweepTimer?.unref?.();
 
+  // Watchdog 巡检：卡住的票会被挂起，事件风暴会暂缓批量研判。
+  // 旧实现里 Watchdog 是个孤岛——检查写得挺好，却没人调用它。
+  const watchdogTimer = setInterval(() => {
+    void orchestrator.router.sweepWatchdog();
+  }, 30_000);
+  watchdogTimer.unref?.();
+
   app.addHook("onClose", async () => {
     if (sweepTimer) clearInterval(sweepTimer);
+    clearInterval(watchdogTimer);
     if (ownsState) state.close();
   });
 

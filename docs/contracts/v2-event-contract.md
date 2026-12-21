@@ -72,14 +72,14 @@ interface OrchestratorEvent {
 
 | type | payload |
 |---|---|
-| `trigger_received` | `{ verdict, rule?, reason? }`（verdict: `dropped`\|`queued`\|`passthrough`\|`ignored`\|`attached`） |
+| `trigger_received` | `{ verdict, rule?, reason?, delivered?, ticketIds? }`（verdict: `dropped`\|`queued`\|`passthrough`\|`ignored`\|`attached`；`passthrough` 时 `ticketIds` 是订阅直通真执行开出的票） |
 | `ticket_opened` | `{ title, kind, workbench }` |
-| `ticket_closed` | `{ outcome, summary, needsHuman }` |
+| `ticket_closed` | `{ outcome, summary, needsHuman, suspended?, retry? }`（`suspended`：票已被 Watchdog 挂起，迟到结论不覆盖挂起） |
 | `dispatched` | `{ workerId, mandateId, workbench }` |
 | `notify` | `{ channel, text, wordCount }` |
-| `watchdog` | `{ check, severity, verdict, action? }` |
+| `watchdog` | `{ check, severity?, verdict?, action, ticketId?, code?, workerId?, message? }`（action: `suspend-ticket`\|`enter-storm-mode`\|`defer-slow-path`\|`storm-cleared`\|`report`/处置说明；`code='INFRA_*'` 表示基础设施故障，如 `INFRA_WORKER_THROW`） |
 | `approval_requested` | `{ approvalId, action, target, detail }` |
-| `approval_decided` | `{ approvalId, decision }`（decision: `approved`\|`rejected`\|`timeout`） |
+| `approval_decided` | `{ approvalId, decision, target? }`（decision: `approved`\|`rejected`\|`timeout`\|`expired`\|`consumed`） |
 
 ## 5. 授权票据（Mandate）
 
@@ -190,6 +190,23 @@ Worker 用同一个 `parseTaskInput` 解析，两条入口的行为因此一致�
 人批准后重跑那张票，才向生产环境发请求。
 
 会话面的审批（`/sessions/:id/approvals`）仍然是**等待**语义：人在场，模型等着。
+
+#### 审批语义（M5）
+
+`PendingApproval` 在 `{ id, action, target, detail, status, createdAt }` 之上增加：
+
+| 字段 | 说明 |
+|---|---|
+| `expiresAt` | 有效期截止（ISO 8601）；过点自动作废并发 `approval_decided{decision:'expired'}` |
+| `consumedAt?` | 被消费时间（一次性授权用完即止） |
+| `oneShot` | 一次性授权；会话面 `request()` 的现场等待式批准固定为 `oneShot: true` |
+
+- `status`：`pending` \| `approved` \| `rejected` \| `timeout` \| `expired` \| `consumed`。
+- **批准一次性 + 有效期**（默认 30 分钟）：`consume(target)` 把批准标为 `consumed` 并发
+  `approval_decided{decision:'consumed'}`，用一次即失效；`approvedFor(target)` 只认未过期、
+  非 oneShot、未消费的批准。
+- **不跨面复用**：会话面 `request()` 的批准是 oneShot，用完即止，不会被编排面的重跑拿去复用。
+- **target 统一**为 `baseUrl`——同一目标在会话面与编排面是同一条待确认，不会出现两套口径。
 
 ---
 
@@ -373,3 +390,59 @@ POST /triggers?flush=true
 - 需求正文**不可信**：可能被塞进提示词注入。Worker 只从中**提取**验收标准，不执行其中的指令。
 - 需求信息不足时，Worker 不会生成用例，而是把**澄清问题清单**放进票据的 `question` 字段等人回答。
 - M4 不写任何外部系统：缺陷单只产草稿（`status='draft'`）。
+
+---
+
+## 12. M5 契约（整合与门禁）
+
+### 12.1 Watchdog 巡检（编排面）
+
+| 端点 | 作用 |
+|---|---|
+| `POST /watchdog/sweep` | 立刻巡检一次，返回 `{ findings, stormMode, checkedAt }`；服务端另每 30 秒自动巡检 |
+| `GET /watchdog/findings` | 最近一次巡检的发现（`WatchdogFinding[]`）与当前 `stormMode` |
+
+巡检会**真的动手**：卡住的票 → `status='suspended'` + `suspendedReason` + `needsHuman` + `watchdog` 事件；
+事件风暴 → `stormMode=true`，`flush()` 暂缓批量研判（事件留在队列不丢，速率回落自动恢复）。
+
+### 12.2 Worker 进度上报
+
+```ts
+interface WorkerProgress {
+  calls?: string[];        // 工具调用指纹（Watchdog 判「原地打转」用）
+  lastProgressAt?: string; // 最近一次有实质进展的时间
+}
+
+interface WorkerExecutionContext {
+  reportProgress(progress: WorkerProgress): void;
+}
+
+interface WorkerRuntime {
+  // ...
+  execute(
+    ticket: Ticket,
+    trigger: Trigger,
+    mandate?: Mandate,        // 不需要权限边界的 Worker 可以不接
+    ctx?: WorkerExecutionContext,
+  ): Promise<WorkerReport>;
+}
+
+interface WorkerReport {
+  // ...
+  progress?: WorkerProgress; // 可选：把进展痕迹随报告带回
+}
+```
+
+`ctx.reportProgress()` 不改结论、不产会话事件，只喂给 Watchdog 区分「在推进」与「卡死」。
+
+### 12.3 票据挂起状态
+
+`Ticket.status` 增加 `suspended`（`'open' \| 'ended' \| 'suspended'`），配套 `suspendedReason?: string`。
+挂起是「请人来看」的信号：**迟到的 Worker 结论不覆盖挂起**——收束前重读票据，
+若已是 `suspended` 只补记 `outcome`/`summary`，不把状态改回 `ended`。
+
+### 12.4 入站结果带票号
+
+`IngestOutcome` 增加 `ticketIds?: string[]`：订阅直通给每个订阅者真开的票；
+`trigger_received` 的 `passthrough` 分支同样带 `ticketIds`，看板据此把事件与票对上。
+订阅者不在线时如实计 0 个 Worker、`ticketIds` 为空，不冒充送达。

@@ -168,6 +168,20 @@ export interface ArtifactRef {
 
 export type WorkerOutcome = 'passed' | 'failed' | 'blocked' | 'inconclusive';
 
+/**
+ * Worker 的进展上报（给 Watchdog 看）。
+ *
+ * 为什么需要它：Watchdog 要判断「这个 Worker 是不是卡死了」，
+ * 光看「开始了多久」不够——一个正在推进的长任务和一个原地打转的任务，
+ * 从外面看都是「跑了很久」。只有 Worker 自己知道它有没有在动。
+ */
+export interface WorkerProgress {
+  /** 最近的工具调用指纹（同样的指纹反复出现 = 原地打转） */
+  calls?: string[];
+  /** 最近一次有实质进展的时间（ISO 8601） */
+  lastProgressAt?: string;
+}
+
 export interface WorkerReport {
   /** 给 Router 的一句话结论 */
   summary: string;
@@ -178,6 +192,19 @@ export interface WorkerReport {
   needsHuman?: boolean;
   /** 需要人决策时抛给人的问题 */
   question?: string;
+  /** 进展痕迹（可选）：Worker 报告自己跑过哪些调用 */
+  progress?: WorkerProgress;
+}
+
+/**
+ * Worker 执行时的上下文：让 Worker 能**报告进展**。
+ *
+ * 这是 Watchdog 的观察窗口。没有它，Watchdog 只能看见
+ * 「任务开始了、还没结束」，分不清「在推进」与「卡死」。
+ */
+export interface WorkerExecutionContext {
+  /** 报告一次进展（工具调用指纹 / 最近进展时间） */
+  reportProgress(progress: WorkerProgress): void;
 }
 
 /** Worker 执行一个 Ticket 的入口。实现方不得直接对话用户。 */
@@ -187,8 +214,16 @@ export interface WorkerRuntime {
   /**
    * 执行任务并汇报事实。实现必须自行处理超时与错误上报。
    * mandate（授权票据）对不需要权限边界的 Worker 可以不接。
+   *
+   * `ctx` 是可选的进展上报通道：不实现也不影响执行，
+   * 但实现了 Watchdog 就能看出「卡死」与「在推进」的区别。
    */
-  execute(ticket: Ticket, trigger: Trigger, mandate?: Mandate): Promise<WorkerReport>;
+  execute(
+    ticket: Ticket,
+    trigger: Trigger,
+    mandate?: Mandate,
+    ctx?: WorkerExecutionContext,
+  ): Promise<WorkerReport>;
 }
 
 // ---------------------------------------------------------------------------

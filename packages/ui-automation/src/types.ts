@@ -165,4 +165,6 @@ export interface UiApprovalRequester {
   register?(input: { action: string; target: string; detail: string }): { id: string };
   /** 查有没有针对该目标的**已批准**记录 */
   approvedFor?(target: string): boolean;
+  /** 消费一次批准：批一次只放行一次执行 */
+  consume?(target: string): boolean;
 }

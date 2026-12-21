@@ -127,6 +127,18 @@ export function createUiWorker(deps: UiWorkerDeps): WorkerRuntime {
               : '请人工确认生产环境 UI 执行后重跑。',
           };
         }
+        // 批准是**一次性**的：批一次只放行一次执行。
+        // 拿不到就说明这次批准已经被用掉了——停下来重新请人批。
+        const consumed = deps.approval?.consume ? deps.approval.consume(target) : true;
+        if (!consumed) {
+          return {
+            summary: '生产环境 UI 执行需要人工确认，已暂停（批准已被使用，需要重新确认）',
+            outcome: 'blocked',
+            facts,
+            needsHuman: true,
+            question: '请重新批准生产环境 UI 执行后重跑这张票。',
+          };
+        }
         facts.push({
           statement: `已获人工批准：${target}`,
           source: 'approval',
