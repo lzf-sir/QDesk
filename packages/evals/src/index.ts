@@ -14,3 +14,22 @@ export {
   type BenchPoint,
   type LatencyModel,
 } from './batchBench.js';
+
+export {
+  DISPATCH_CASES,
+  GATE_CASES,
+  SCOPED_GATE_CASES,
+  SCOPED_GATE_CONTEXT,
+  evaluateBatchInvariance,
+  evaluateGate,
+  evaluateRouting,
+  makeTrigger,
+  renderRoutingReport,
+  type BatchInvarianceReport,
+  type DispatchCase,
+  type GateCase,
+  type GateDetail,
+  type GateQualityReport,
+  type RoutingDetail,
+  type RoutingQualityReport,
+} from './routingQuality.js';

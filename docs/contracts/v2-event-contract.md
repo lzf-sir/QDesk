@@ -78,6 +78,8 @@ interface OrchestratorEvent {
 | `dispatched` | `{ workerId, mandateId, workbench }` |
 | `notify` | `{ channel, text, wordCount }` |
 | `watchdog` | `{ check, severity, verdict, action? }` |
+| `approval_requested` | `{ approvalId, action, target, detail }` |
+| `approval_decided` | `{ approvalId, decision }`（decision: `approved`\|`rejected`\|`timeout`） |
 
 ## 5. 授权票据（Mandate）
 
@@ -119,3 +121,72 @@ IM 渠道单次回复 **≤ 100 词**，由 `packages/orchestrator` 的 `trimFor
 | `tool_call` 增加可选字段 | 无（v1 前台工具的 payload 键集合不变） |
 | 新增编排事件信封 | 无（v1 客户端不消费） |
 | `createAgent` 增加 `send`/`stopTask`/`isRunning` | 无（`run`/`abort` 语义不变，M1 调用方无需改动） |
+
+---
+
+## 9. CI 事件入站契约（M2.5）
+
+### 9.1 负载形状
+
+`POST /ci/failures` 接受三种形状，**顶层通用字段优先级最高**（中继负责补齐）：
+
+```jsonc
+// ① QDesk 通用
+{
+  "runId": "run-1",               // 必填：一次运行的标识（幂等键的来源）
+  "caseName": "POST /api/login 断言失败",
+  "threadKey": "feature:login",   // 省略则按 ci:<system>:<runId> 归线索
+  "project": "qdesk",
+  "env": "dev",                   // dev | staging | prod
+  "baseUrl": "http://127.0.0.1:9000",
+  "specText": "{ ...OpenAPI... }" // 或 spec（对象）/ specUrl（地址）
+}
+
+// ② GitHub 原生：{ action, workflow_run: { id, conclusion, head_branch, repository } }
+//    check_run / workflow_job 同样识别
+// ③ GitLab 原生：{ object_kind: "pipeline", object_attributes: { id, status, ref, project } }
+```
+
+**不构成失败事件**（GitHub `conclusion: success`、GitLab `status: success`）→ `400`，不猜。
+
+### 9.2 归一后的 Trigger
+
+| 字段 | 值 |
+|---|---|
+| `source` / `type` | `ci` / `test_failed` |
+| `idempotencyKey` | `ci:<system>:<runId>`——**按运行聚合**：一次 CI 运行只闭环一次 |
+| `threadKey` | 顶层 `threadKey` > 分支（`branch:<slug>`）> `ci:<system>:<runId>` |
+| `title` | `CI 失败：<caseName>`（无 caseName 时用 runId） |
+| `body` | **机器可读**的任务负载 JSON：`{ spec?, specText?, specUrl?, baseUrl?, env?, caseName?, runId?, project? }` |
+| `labels` | `{ system, runId, project?, env?, caseName? }` |
+
+`body` 用 JSON 承载，是为了让**事件驱动**与**会话流**跑同一套工具链：
+Worker 用同一个 `parseTaskInput` 解析，两条入口的行为因此一致。
+
+### 9.3 响应
+
+```jsonc
+// POST /ci/failures → 200
+{
+  "trigger": { ... },
+  "outcome": { "triggerId", "verdict", "reason", "threadId", "ticketId", "notifications" },
+  "ticket":  { "id", "kind", "status", "outcome", "summary", "needsHuman", "question" },
+  "thread":  { "id", "key", "title", ... }
+}
+```
+
+`verdict`：`dispatched`（已开票并执行）/ `attached` / `ignored` / `dropped`（Fast Path 滤除或幂等重复）。
+
+### 9.4 人工确认（编排面）
+
+| 端点 | 作用 |
+|---|---|
+| `GET /approvals` | 待确认列表（`{ id, action, target, detail, status, createdAt }`） |
+| `POST /approvals/:id` | 决策 `{ decision: "approved" \| "rejected" }` |
+| `POST /tickets/:id/retry` | 重跑那张票（批准之后） |
+
+**编排面的审批只登记不等待**：一条 CI 失败不能把 webhook 挂住两分钟。
+票据停在 `blocked` + `needsHuman`，摘要里带待确认 ID；
+人批准后重跑那张票，才向生产环境发请求。
+
+会话面的审批（`/sessions/:id/approvals`）仍然是**等待**语义：人在场，模型等着。

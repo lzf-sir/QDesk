@@ -40,10 +40,17 @@ import {
   type WorkbenchId,
 } from "./types.js";
 import {
+  createApiWorkers,
   createOrchestrator,
   parseTrigger,
   type OrchestratorBundle,
 } from "./orchestrator.js";
+import {
+  ciFailureToTrigger,
+  parseCiFailure,
+  type EventSink,
+  type IngestOutcome,
+} from "orchestrator";
 import { createAssessor } from "./assessor.js";
 import { ApprovalRegistry } from "./approvals.js";
 import {
@@ -121,12 +128,39 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   };
   const ownsState = !opts.state;
   const state = opts.state ?? createStateLayer();
+
+  /**
+   * 人工确认登记簿：编排面与工作台共用一条通道。
+   *
+   * 顺序上有个小循环：审批要往编排事件流里发事件，而编排器里又装着
+   * 需要审批通道的 Worker。用一层可变引用解开——先建审批簿（暂不发事件），
+   * 编排器建好后把出口接上。
+   */
+  let eventSink: EventSink = { publish: () => {} };
+  const approvals = new ApprovalRegistry({
+    sink: { publish: (event) => eventSink.publish(event) },
+  });
+
   const orchestrator =
     opts.orchestrator ??
     createOrchestrator({
       store: state.store,
       assessor: createAssessor({ providerFactory }),
+      // 缺省 Worker 族 = 接口测试台（真实工具链），每条 Thread 一份现场
+      workers: createApiWorkers({
+        approval: {
+          // 编排面**不阻塞**：登记待确认即可，人批了再重跑那张票。
+          // 一条 CI 失败不能把 webhook 挂住两分钟——那是会话面的做法。
+          request: async (req) => {
+            approvals.register(req);
+            return "rejected";
+          },
+          register: (req) => approvals.register(req),
+          approvedFor: (target) => approvals.approvedFor(target),
+        },
+      }).workers,
     });
+  eventSink = orchestrator.log;
   const app = Fastify({ logger: opts.logger ?? false });
 
   // 工具注册表：按工作台注册；接口测试台已接入真实工具（M2）。
@@ -140,7 +174,6 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     }
     return state;
   };
-  const approvals = new ApprovalRegistry({ sink: orchestrator.log });
 
   const toolsFor = (workbench: WorkbenchId, sessionId: string): ToolDef[] => {
     if (workbench !== "api") return [];
@@ -314,17 +347,99 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   });
   // ---- v2 编排面：事件驱动 ----
 
-  app.post<{ Body: unknown }>("/triggers", async (req, reply) => {
-    const trigger = parseTrigger(req.body);
-    if (!trigger) {
+  /**
+   * 需要时立刻批处理：把「入站」与「闭环」合成一次调用。
+   *
+   * flush 是**批量**动作（一次研判调用处理积压的若干条），这里只取回
+   * 本次触发那条的结论。批处理本身仍由 Router 决定批多大。
+   */
+  const maybeFlush = async (
+    outcome: IngestOutcome,
+    flush?: string,
+  ): Promise<IngestOutcome> => {
+    const want = flush === "true" || flush === "1";
+    if (!want || outcome.verdict !== "queued") return outcome;
+    const flushed = await orchestrator.router.flush();
+    return flushed.find((o) => o.triggerId === outcome.triggerId) ?? outcome;
+  };
+
+  app.post<{ Body: unknown; Querystring: { flush?: string } }>(
+    "/triggers",
+    async (req, reply) => {
+      const trigger = parseTrigger(req.body);
+      if (!trigger) {
+        return reply.code(400).send({
+          error:
+            "trigger requires source, type, threadKey and title (optional: body, idempotencyKey, labels, at)",
+        });
+      }
+      const outcome = await orchestrator.router.ingest(trigger);
+      // ?flush=true → 入站即闭环（CI 场景用）
+      const final = await maybeFlush(outcome, req.query.flush);
+      return reply.send({ trigger, outcome: final });
+    },
+  );
+
+  /**
+   * CI 失败事件入口：一条请求走完
+   * 「入站 → 两级过滤 → 研判 → 开票 → 执行 → 结论」。
+   *
+   * 这是 Super-agent 的「主动闭环」在 QDesk 的落地形态：
+   * 没人敲键，环境自己说话；Router 判断该不该管，Worker 去干，结论回看板。
+   */
+  app.post<{ Body: unknown }>("/ci/failures", async (req, reply) => {
+    const failure = parseCiFailure(req.body);
+    if (!failure) {
       return reply.code(400).send({
         error:
-          "trigger requires source, type, threadKey and title (optional: body, idempotencyKey, labels, at)",
+          "无法识别的 CI 失败负载：支持 GitHub workflow_run/check_run、GitLab pipeline，或 { runId, ... } 通用格式",
       });
     }
+    const trigger = ciFailureToTrigger(failure, {
+      baseUrl: process.env.QDESK_CI_BASE_URL,
+    });
     const outcome = await orchestrator.router.ingest(trigger);
-    return reply.send({ trigger, outcome });
+    const final = await maybeFlush(outcome, "true");
+    const ticket = final.ticketId
+      ? await orchestrator.store.getTicket(final.ticketId)
+      : undefined;
+    const thread = final.threadId
+      ? await orchestrator.store.getThread(final.threadId)
+      : undefined;
+    return reply.send({ trigger, outcome: final, ticket, thread });
   });
+
+  /** 重跑一张票（生产环境人工确认之后） */
+  app.post<{ Params: { id: string } }>("/tickets/:id/retry", async (req, reply) => {
+    const result = await orchestrator.router.retry(req.params.id);
+    if (!result.ok) {
+      const code = result.reason === "票据不存在" ? 404 : 409;
+      return reply.code(code).send({ error: result.reason });
+    }
+    return { ticket: result.ticket, report: result.report };
+  });
+
+  // ---- 编排面的人工确认（生产环境等不可逆动作）----
+  //
+  // 会话面的审批挂在会话下；编排面的审批是全局的——它对应的是
+  // 「这张 external 授权票据放不放行」，与哪个会话无关。
+
+  app.get("/approvals", async () => ({ approvals: approvals.list() }));
+
+  app.post<{ Params: { id: string }; Body: { decision?: unknown } }>(
+    "/approvals/:id",
+    async (req, reply) => {
+      const decision = req.body?.decision;
+      if (decision !== "approved" && decision !== "rejected") {
+        return reply.code(400).send({ error: 'decision must be "approved" or "rejected"' });
+      }
+      const ok = approvals.decide(req.params.id, decision);
+      if (!ok) {
+        return reply.code(404).send({ error: "approval not found or already decided" });
+      }
+      return { approvalId: req.params.id, decision };
+    },
+  );
 
   /** 批处理：把积压 Trigger 合并成一次语义层研判 */
   // 同时接受 GET：POST 不带请求体时 Fastify 判 415（无 Content-Type），

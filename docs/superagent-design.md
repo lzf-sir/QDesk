@@ -518,7 +518,7 @@ Super-agent 原文自陈的三点，QDesk 同样成立，必须写进决策记�
 | **M1.7 存算分离** | 状态入库 + 环境分离 | `packages/state`：SQLite 状态层（零依赖）、`RunnerRegistry`（离线挂起/上线续做）、`RunnerDaemon` 协议、`tools/runner-daemon.ts` 参考实现 | 4.4 |
 | **M1.8 评测门禁** | 把「收益是多少」变成可复现的数 | `packages/evals`：Router 批处理的单决定推理时间摊销基准 | — |
 | **M2 接口测试台 MVP** | 最易先闭环的一条线 | 导入 OpenAPI → 生成用例 → 执行断言 → 报告，**跑在 Router/Worker 之上** | — |
-| **M2.5 事件接入** | 主动起来 | CI Webhook → Trigger → Fast/Slow Path → 自动开回归 Ticket；看板 UI | 4.2 |
+| **M2.5 事件接入** ✅ | 主动起来 | CI 负载适配 → Trigger → Fast/Slow Path → 自动开票 → **api Worker 真实执行** → 结论回看板；路由质量评测（§12） | 4.2 |
 | **M3 UI 自动化台 MVP** | 重环境分离 | 端侧 Runner Daemon 协议 + 守护进程 + Playwright 执行 + trace 证据链 | 4.4 |
 | **M4 功能测试台 MVP** | 第三台 | 需求导入 → 测试点/用例 → 缺陷报告；**与前两台共享 Thread 聚合** | 4.1 |
 | **M5 整合与门禁** | 可靠性与质量 | 状态入库、Watchdog 完整版、订阅直通上线、评测回归、审批流 | 4.4 / 4.5 |
@@ -542,11 +542,14 @@ Super-agent 原文自陈的三点，QDesk 同样成立，必须写进决策记�
 
 | 端点 | 作用 | 对应 Super-agent 机制 |
 |---|---|---|
-| `POST /triggers` | 事件进入系统（CI / PR / 需求 / OpenAPI / 定时 / IM / 人工） | 事件驱动的入口；幂等键去重 |
+| `POST /triggers` | 事件进入系统（CI / PR / 需求 / OpenAPI / 定时 / IM / 人工）；`?flush=true` 入站即闭环 | 事件驱动的入口；幂等键去重 |
+| `POST /ci/failures` | CI 失败事件入口（GitHub / GitLab / 通用负载）：一条请求走完闭环 | **主动闭环**（§12） |
 | `GET\|POST /orchestrator/flush` | 批处理：把积压 Trigger 合并成一次语义层研判 | Router 批处理 |
 | `GET /threads` | 任务看板：Thread 列表 | Session 降级为实现细节 |
 | `GET /threads/:id` | Thread 详情（含 Ticket 与结论） | 全局上下文 |
 | `POST /threads/:id/subscribe` | Worker 订阅 Thread | 订阅直通的依据 |
+| `POST /tickets/:id/retry` | 重跑一张票（生产环境人工确认之后） | 授权票据（Mandate.external） |
+| `GET /approvals` / `POST /approvals/:id` | 编排面的人工确认（只登记不等待） | 审批红线（§12.4） |
 | `GET /events` | 编排事件流（SSE），看板实时刷新 | 主动性的可见性 |
 
 > 路径说明：批处理端点用 `/orchestrator/flush` 而不是 `/threads/flush`——后者会被 `/threads/:id`
@@ -577,6 +580,10 @@ Super-agent 原文自陈的三点，QDesk 同样成立，必须写进决策记�
 | 「不发明测试结果」 | 执行失败（网络/超时）与断言失败**分开归因**；未执行不记通过 | ✅ |
 | 失败归因 | 把「红了」拆成 产品/环境/用例/待确认 四类（只用证据，不用模型猜） | ✅ |
 | 生产红线 | 向 prod 发请求必须人工确认，无确认通道时**拒绝执行**（一次请求都不发） | ✅ |
+| 事件驱动 · **主动闭环** | `POST /ci/failures` 一条请求走完「入站 → 过滤 → 研判 → 开票 → 真实 HTTP 执行 → 结论回看板」 | ✅ M2.5 |
+| 授权票据 · Mandate.external | 目标是生产 → 票据自动抬到 `external` → 无人工确认则**零请求**、票据停住等批准 | ✅ M2.5 |
+| 审批不阻塞队列 | 编排面的审批**只登记不等待**（webhook 不被挂住）；批准后重跑那张票才发请求 | ✅ M2.5 |
+| 路由质量（分派是否正确） | `packages/evals`：Fast Path 判定 + 分派三元组准确率，**带对照**（坏策略下指标必须塌） | ✅ 自建标注集 |
 
 ### 11.2 批处理的收益（`pnpm --filter @qdesk/evals bench`）
 
@@ -602,7 +609,7 @@ Super-agent 原文自陈的三点，QDesk 同样成立，必须写进决策记�
 | 项 | 状态 | 需要什么 |
 |---|---|---|
 | 真实 provider 下的批处理收益 | 未测 | 需要真实 API key 与真实工作负载 |
-| 路由质量（分派是否正确） | 未测 | 需要真实事件集 + 人工标注的「正确分派」基准 |
+| 路由质量（分派是否正确） | **部分**：自建标注集上已测（Fast Path 与分派三元组，含对照）；**真实事件流上的正确率仍未测** | 需要真实事件集 + 人工标注的「正确分派」基准 |
 | CI 失败归因准确率 | 未测 | 需要归因评测集（QDesk 特有的难题，见 §8.6） |
 | 端到端延迟（触发 → 结论） | 未测 | 需要真实 CI 与被测环境 |
 | token 成本对比 | 未测 | 需要真实 provider 的用量统计 |
@@ -616,10 +623,108 @@ M2 交付的是「接口定义 → 用例 → 执行 → 报告 → 归因」这
 | 接口编排（上一个接口的响应注入下一个） | 需要用例间依赖的数据流 | M2.5 |
 | 数据驱动（CSV/JSON 批量参数） | 用例集需要外部数据源 | M2.5 |
 | Mock 服务 | 需要本地 HTTP 监听与契约维护 | M2.5 |
-| 定时/CI 触发与趋势 | 依赖事件驱动侧（Trigger → Ticket）打通 | M2.5 |
+| 定时/CI 触发与趋势 | **CI 触发已通**（M2.5：CI 失败 → 闭环执行）；定时调度与趋势分析仍未做 | M3 |
 | 缺陷单对接 | 涉及外部写操作，需审批流 | M5 |
 | 归因准确率**度量** | 需要带标注的评测集 | M5（`packages/evals`） |
 
 另有一处已知简化：`agent-core` 内置的高风险工具审批仍是 M1 的「自动批准」。
 生产环境的审批走**工作台自己的确认通道**（`ApprovalRegistry` + `/sessions/:id/approvals`），
 已经实现并有测试；把内置审批也改成真等待，是 M5 的事。
+
+---
+
+## 12. M2.5：事件驱动闭环（已交付）
+
+M2 让接口测试台**能干活**（定义 → 用例 → 执行 → 报告 → 归因）。
+M2.5 让它**自己起来干活**——没人敲键，环境自己说话。
+
+### 12.1 闭环链路
+
+```
+CI 失败 webhook
+   ↓  POST /ci/failures                    ← 负载适配器：GitHub / GitLab / 通用
+   ↓  Trigger（幂等键 = ci:<system>:<runId>）
+   ↓  Fast Path（白名单 / 类型 / 机器人 / 项目）——确定性规则，不调模型
+   ↓  Slow Path（语义研判：规则策略 or LLM）——批处理，一次调用判一批
+   ↓  Ticket（kind=execute）+ Mandate（强度按目标环境推导）
+   ↓  Worker（api 工作台 · 真实工具链）
+        设计（缺定义时）→ 执行（真 HTTP）→ 归因（只用证据）
+   ↓  WorkerReport（结论 + 事实 + 产物 + 待确认问题）
+   ↓  Router 汇总 → Ticket 收束 → 事件流 → 看板 + 通知（IM ≤100 词）
+```
+
+**一条 HTTP 请求走完全程**（`POST /ci/failures`），不依赖人再点一下「执行」。
+
+### 12.2 三个关键设计决定
+
+**① 闭环是「一张票」，不是三张票。**
+Router 的职责是**分派**，不是编排步骤。若让 Router 开 design → execute → attribute
+三张票再串起来，Router 就退化成了工作流引擎。阶段属于 Worker 内部：
+一次事件 = 一张票 = 一个结论，人在看板上看到的是「这件事怎么样了」，
+而不是「系统内部跑了几步」。
+
+**② 幂等键按「运行」聚合，不按「失败用例」聚合。**
+`ci:<system>:<runId>`——同一轮流水线里每个失败用例各开一张票、跑一整轮用例，
+那是重复劳动。要区分多个失败，看 `labels.caseName`，不靠幂等键。
+
+**③ 每条 Thread 一份工作台现场。**
+用例集与报告是**状态**。两条线索（`feature:login` 与 `feature:orders`）
+的用例不能串味，否则 A 的报告里会混进 B 的断言结果。
+
+### 12.3 入站契约（CI 负载）
+
+```jsonc
+// 通用形状（QDesk 自己的中继会补齐 spec / baseUrl）
+{
+  "runId": "run-1",              // 必填：一次运行的标识
+  "caseName": "POST /api/login 断言失败",
+  "threadKey": "feature:login",  // 不给则按 ci:<system>:<runId> 归线索
+  "project": "qdesk",
+  "env": "dev",                  // dev / staging / prod
+  "baseUrl": "http://127.0.0.1:9000",
+  "specText": "{ ...OpenAPI... }" // 或 spec（对象）/ specUrl（地址）
+}
+```
+
+也直接吃 GitHub `workflow_run` / `check_run` 与 GitLab `pipeline` 的原生负载；
+顶层通用字段优先级最高（中继负责补齐）。
+**不是失败事件**（GitHub `conclusion: success`）一律 400，不猜。
+
+### 12.4 授权红线在闭环里的位置
+
+| 环节 | 行为 |
+|---|---|
+| 目标是生产 | Mandate 强度自动抬到 `external`（`external` 没有自动执行路径） |
+| 无人工确认通道 | **一次请求都不发**，票据 `blocked` + `needsHuman` |
+| 编排面（队列） | 审批**只登记不等待**——webhook 不能挂在人的审批上；票据停住，写明待确认 ID |
+| 人批准之后 | `POST /approvals/:id` → `POST /tickets/:id/retry` → 这时才发请求 |
+| 会话面（人在场） | 审批**等待**（模型等，人点了才继续）——与 M1 一致 |
+
+「批准过」这件事由 `ApprovalGrant`（品牌类实例）带进执行现场：
+模型只能传普通对象，`instanceof` 一判就露馅——**模型伪造不了批准**。
+
+### 12.5 实测
+
+| 项 | 结果 |
+|---|---|
+| 闭环端到端 | CI 失败 → 开票 → **真实 HTTP 执行** → 结论回看板（`services/api/tests/m25-loop.test.ts`，真本地 HTTP 服务） |
+| 幂等 | 同一次 CI 运行重复投递 → 第二次 `dropped`，只开一张票、只跑一轮 |
+| 生产红线 | env=prod → 零请求、票据 `blocked`、待确认 ID 出现在票据摘要里 |
+| 批准后重跑 | 批准 → 重跑 → 请求真的发出去了 |
+| 路由质量（自建标注集） | Fast Path 判定准确率 100%；分派三元组准确率 100%；漏开票 0、误开票 0 |
+| 对照（坏策略） | 同一套指标塌到 20%，漏开票 8 条——**指标是敏感的**（`pnpm --filter @qdesk/evals routing`） |
+| 批处理不改结论 | 单条研判与批量研判结论完全一致（批处理的前提） |
+
+⚠️ **这些数的边界**：路由质量的标注集是**我们自己写的期望**，
+量的是「策略与实现的符合度」；真实事件流上的分派正确率仍需真实样本 + 人工标注（§11.3）。
+
+### 12.6 M2.5 没做什么
+
+| 没做 | 原因 | 何时补 |
+|---|---|---|
+| 看板 UI（Thread × Worker × 待办） | 编排面 API 齐了，界面还没做 | M3/M5 |
+| 定时调度 | 触发源还没接 cron | M3 |
+| 缺陷单对接 | 涉及外部写操作，需审批流 | M5 |
+| Thread 级状态的持久化 | 编排状态已入库，工作台现场（用例/报告）仍在内存 | M5 |
+| 用例生成的 LLM 增强 / 接口编排 / 数据驱动 / Mock | 见 §11.4 | 后续 |
+| 归因准确率度量 | 需要带标注的归因评测集 | M5 |

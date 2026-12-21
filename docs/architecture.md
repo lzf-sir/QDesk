@@ -58,13 +58,14 @@ QDesk/
 │   ├── agent-core/            # 共享 Agent 循环：规划-工具-观察-反思
 │   │                          #   v2 扩展：background 工具 / send / stopTask（全双工）
 │   ├── state/                 # ★ 状态层（存算分离）：SQLite 编排状态 + 守护进程任务队列
-│   ├── evals/                 # ★ 评测：架构收益度量（批处理摊销）、质量回归
+│   ├── evals/                 # ★ 评测：架构收益度量（批处理摊销）、路由质量（分派是否正确）
 │   ├── orchestrator/          # ★ 编排内核：Router + Worker 双层、事件驱动
 │   │                          #   Trigger/Thread/Ticket/Subscription/Mandate、
-│   │                          #   两级过滤、订阅直通、批处理、Inline&Spill、Watchdog
+│   │                          #   两级过滤、订阅直通、批处理、Inline&Spill、Watchdog、
+│   │                          #   事件源适配器（CI 负载 → Trigger）、默认路由策略
 │   ├── providers/             # LLM 提供商适配
 │   ├── test-core/             # ★ 测试领域模型：接口清单、用例、断言、执行、报告
-│   ├── api-workbench/         # ★ 接口测试工作台：工具集 + Worker + 失败归因
+│   ├── api-workbench/         # ★ 接口测试工作台：工具集 + Worker（闭环单票）+ 失败归因
 │   ├── ui-automation/         # Playwright 引擎封装（规划）
 │   ├── evals/                 # 评测与质量门禁（规划）
 │   └── ui/                    # 共享 UI 组件（含任务看板）
@@ -99,6 +100,22 @@ QDesk/
 | 批处理 | 积压 Trigger 合并成一次语义层调用 | `orchestrator` `Router.flush()` |
 | 订阅直通 | 已订阅 Thread 的事件程序直通 Worker，不经 Router 推理 | `orchestrator` `Router.ingest()` |
 | 授权 | Mandate：`external` 强度无自动执行路径 | `orchestrator` `Mandate` |
+
+**M2.5 已打通的闭环**（一条请求走完，没人敲键）：
+
+```
+POST /ci/failures → 负载适配（GitHub/GitLab/通用）→ Trigger（幂等键按运行聚合）
+   → Fast Path → Slow Path → Ticket + Mandate → api Worker 真实执行 → 结论回看板
+```
+
+| 端点 | 作用 |
+|---|---|
+| `POST /ci/failures` | CI 失败事件入口：入站 → 过滤 → 研判 → 开票 → 执行 → 返回结论 |
+| `POST /triggers?flush=true` | 通用事件入口 + 立刻批处理（入站即闭环） |
+| `POST /tickets/:id/retry` | 重跑一张票（生产环境人工确认之后） |
+| `GET /approvals` / `POST /approvals/:id` | 编排面的人工确认（只登记不等待，批准后重跑才发请求） |
+
+详见 [superagent-design.md](superagent-design.md) §12。
 
 ## 6. 记忆与上下文管理
 
@@ -149,4 +166,6 @@ QDesk/
 `api-workbench`（工具集 / Worker / 失败归因），生产环境人工确认通道；
 **v2 已验证**：编排内核（双层、事件驱动、两级过滤、订阅直通、批处理、LLM 研判、Inline&Spill、Watchdog 内核）、
 `agent-core` 全双工扩展、SQLite 状态层、端侧守护进程（离线挂起/上线续做）、任务看板 UI、批处理收益基准；
+**M2.5 已验证**：事件驱动闭环（CI 负载 → Trigger → 两级过滤 → 开票 → api Worker 真实执行 → 结论回看板）、
+授权票据（生产环境 `external` → 零请求 + 批准后重跑）、路由质量评测（Fast Path + 分派三元组，带对照）；
 **规划**：各工作台真实工具集、缺陷单对接、归因评测集、多租户。

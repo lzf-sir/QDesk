@@ -11,7 +11,7 @@ import {
   EventLog,
   InMemoryOrchestratorStore,
   Router,
-  createRuleBasedAssessor,
+  policyAssessor,
   type Assessor,
   type EventSink,
   type GateContext,
@@ -22,6 +22,13 @@ import {
   type WorkerRuntime,
   type Workbench,
 } from "orchestrator";
+import {
+  createApiStateRegistry,
+  createApiWorker,
+  type ApiStateRegistry,
+  type ApiWorkbenchDeps,
+  type ApprovalRequester,
+} from "@qdesk/api-workbench";
 
 export interface OrchestratorBundle {
   router: Router;
@@ -53,17 +60,48 @@ export function createPlaceholderWorker(
   };
 }
 
-/** 默认研判规则：把常见的测试事件映射成动作；未命中则保守忽略 */
-export function defaultAssessor(): Assessor {
-  return createRuleBasedAssessor({
-    test_failed: { action: "open_ticket", reason: "CI 失败需复现与归因", kind: "attribute" },
-    pr_opened: { action: "open_ticket", reason: "PR 打开需跑受影响回归", kind: "execute" },
-    spec_changed: { action: "open_ticket", reason: "接口定义变更需重新生成用例", kind: "design" },
-    doc_changed: { action: "open_ticket", reason: "需求变更需重估测试点", kind: "design" },
-    regression_due: { action: "open_ticket", reason: "回归到期", kind: "execute" },
-    defect_returned: { action: "open_ticket", reason: "缺陷回流需复核", kind: "attribute" },
-    user_command: { action: "open_ticket", reason: "人工指令直接执行", kind: "execute" },
+export interface ApiWorkerOptions {
+  /** 人工确认通道（生产环境执行必需） */
+  approval?: ApprovalRequester;
+  env?: ApiWorkbenchDeps["env"];
+  secrets?: Record<string, string>;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  /** 现场登记表；缺省新建一个（按 Thread 隔离） */
+  registry?: ApiStateRegistry;
+}
+
+/**
+ * 接口测试台 Worker 族：跑**真实工具链**（import_openapi → generate_cases →
+ * run_cases → get_report），不是占位实现。
+ *
+ * 状态按 Thread 隔离：一条线索（feature:login）有自己的用例集与报告，
+ * 不会与另一条线索串味。
+ */
+export function createApiWorkers(
+  opts: ApiWorkerOptions = {},
+): { workers: WorkerRuntime[]; registry: ApiStateRegistry } {
+  const registry = opts.registry ?? createApiStateRegistry();
+  const worker = createApiWorker({
+    id: "wk-api-1",
+    stateFor: (threadId: string) => registry.get(threadId),
+    approval: opts.approval,
+    env: opts.env,
+    secrets: opts.secrets,
+    fetchImpl: opts.fetchImpl,
+    timeoutMs: opts.timeoutMs,
   });
+  return { workers: [worker], registry };
+}
+
+/**
+ * 默认研判规则：把常见的测试事件映射成动作；未命中则保守忽略。
+ *
+ * 规则本体在 orchestrator 包里（内核的默认行为），服务层只是引用它——
+ * 这样评测包与服务层用的是**同一份**策略，评测结果才有意义。
+ */
+export function defaultAssessor(): Assessor {
+  return policyAssessor();
 }
 
 export interface CreateOrchestratorOptions {
@@ -79,7 +117,7 @@ export interface CreateOrchestratorOptions {
 export function createOrchestrator(opts: CreateOrchestratorOptions = {}): OrchestratorBundle {
   const store = opts.store ?? new InMemoryOrchestratorStore();
   const log = opts.sink instanceof EventLog ? opts.sink : new EventLog();
-  const workers = opts.workers ?? [createPlaceholderWorker()];
+  const workers = opts.workers ?? createApiWorkers().workers;
   const router = new Router({
     store,
     workers,

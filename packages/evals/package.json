@@ -17,7 +17,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "bench": "tsx src/bench.ts"
+    "bench": "tsx src/bench.ts",
+    "routing": "tsx src/routingBench.ts"
   },
   "dependencies": {
     "orchestrator": "workspace:*"

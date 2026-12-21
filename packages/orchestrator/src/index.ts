@@ -65,6 +65,7 @@ export {
   Router,
   type IngestOutcome,
   type IngestVerdict,
+  type RetryOutcome,
   type RouterDeps,
 } from './router.js';
 
@@ -98,3 +99,21 @@ export {
   trimForChannel,
   type Notification,
 } from './channels.js';
+
+export {
+  ciFailureToTrigger,
+  parseCiFailure,
+  slugify,
+  type CiFailure,
+  type CiSystem,
+  type CiTaskPayload,
+  type CiTriggerOptions,
+  type TestEnvName,
+} from './sources.js';
+
+export {
+  defaultRoutePolicy,
+  policyAssessor,
+  type RoutePolicy,
+  type RouteRule,
+} from './policy.js';

@@ -1,7 +1,11 @@
 /**
  * 人工确认登记簿：不可逆动作（生产环境请求、对外提交）必须经它。
  *
- * 机制：请求方登记一条待确认并**等待**；客户端调用决策接口给出批准/拒绝。
+ * 两种用法，对应两种现场：
+ *   request  —— **等待**（会话面：人在线，模型等着；人点了才继续）
+ *   register —— **只登记**（编排面：一条 CI 失败不能把 webhook 挂住两分钟；
+ *               登记完就返回，人批了再重跑那张票）
+ *
  * 超时未决 → 视为拒绝（保守默认：宁可不做，不可乱做）。
  */
 import { randomUUID } from "node:crypto";
@@ -41,8 +45,43 @@ export class ApprovalRegistry {
     this.now = opts.now ?? (() => new Date().toISOString());
   }
 
-  /** 登记一条待确认并等待决策 */
+  /**
+   * 登记一条待确认并**等待**决策。
+   *
+   * 等待是有代价的：调用方（HTTP 请求/Worker）会挂住。
+   * 队列里的活要用 register()，别用这个。
+   */
   request(req: ApprovalRequest): Promise<"approved" | "rejected"> {
+    const record = this.register(req);
+
+    return new Promise<"approved" | "rejected">((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiters.delete(record.id);
+        record.status = "timeout";
+        record.decidedAt = this.now();
+        this.sink?.publish({
+          type: "approval_decided",
+          payload: { approvalId: record.id, decision: "timeout" },
+        });
+        resolve("rejected");
+      }, this.timeoutMs);
+      timer.unref?.();
+
+      this.waiters.set(record.id, (decision) => {
+        clearTimeout(timer);
+        record.status = decision;
+        record.decidedAt = this.now();
+        this.sink?.publish({
+          type: "approval_decided",
+          payload: { approvalId: record.id, decision },
+        });
+        resolve(decision);
+      });
+    });
+  }
+
+  /** 登记一条待确认，**不等待**决策（编排面用） */
+  register(req: ApprovalRequest): PendingApproval {
     const id = `apr-${randomUUID()}`;
     const record: PendingApproval = {
       ...req,
@@ -55,40 +94,41 @@ export class ApprovalRegistry {
       type: "approval_requested",
       payload: { approvalId: id, action: req.action, target: req.target, detail: req.detail },
     });
-
-    return new Promise<"approved" | "rejected">((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiters.delete(id);
-        record.status = "timeout";
-        record.decidedAt = this.now();
-        this.sink?.publish({
-          type: "approval_decided",
-          payload: { approvalId: id, decision: "timeout" },
-        });
-        resolve("rejected");
-      }, this.timeoutMs);
-      timer.unref?.();
-
-      this.waiters.set(id, (decision) => {
-        clearTimeout(timer);
-        record.status = decision;
-        record.decidedAt = this.now();
-        this.sink?.publish({
-          type: "approval_decided",
-          payload: { approvalId: id, decision },
-        });
-        resolve(decision);
-      });
-    });
+    return record;
   }
 
   /** 给出决策 */
   decide(id: string, decision: "approved" | "rejected"): boolean {
     const waiter = this.waiters.get(id);
-    if (!waiter) return false;
-    this.waiters.delete(id);
-    waiter(decision);
-    return true;
+    if (waiter) {
+      this.waiters.delete(id);
+      waiter(decision);
+      return true;
+    }
+    // 没有等待者 = 走的是 register() 路径：记下决策，等着人重跑
+    const record = this.pending.get(id);
+    if (record && record.status === "pending") {
+      record.status = decision;
+      record.decidedAt = this.now();
+      this.sink?.publish({
+        type: "approval_decided",
+        payload: { approvalId: id, decision },
+      });
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 这个目标有没有被批准过。
+   *
+   * 编排面重跑生产任务时查它：批过了才发请求，没批过就还停着。
+   */
+  approvedFor(target: string): boolean {
+    for (const record of this.pending.values()) {
+      if (record.target === target && record.status === "approved") return true;
+    }
+    return false;
   }
 
   /** 待确认列表 */

@@ -42,6 +42,14 @@ export type IngestVerdict =
   | 'attached'   // 研判后挂到已有 Thread
   | 'ignored';   // 研判后判定不值得行动
 
+/** 重跑一张票的结果 */
+export interface RetryOutcome {
+  ok: boolean;
+  reason?: string;
+  ticket?: Ticket;
+  report?: WorkerReport;
+}
+
 export interface IngestOutcome {
   triggerId: string;
   verdict: IngestVerdict;
@@ -70,6 +78,11 @@ export interface RouterDeps {
   knownFacts?: string[];
   /** 默认授权强度；`external` 必须人工确认，Router 不自动执行 */
   defaultIntensity?: MandateIntensity;
+  /**
+   * 逐事件决定授权强度。返回 undefined 表示用默认推导。
+   * 典型用途：目标是生产环境时把强度抬到 `external`（无自动执行路径）。
+   */
+  intensityOf?: (trigger: Trigger) => MandateIntensity | undefined;
 }
 
 const ID_PREFIX = {
@@ -90,6 +103,7 @@ export class Router {
   private readonly sink?: EventSink;
   private readonly facts: string[];
   private readonly defaultIntensity: MandateIntensity;
+  private readonly intensityOf?: (trigger: Trigger) => MandateIntensity | undefined;
 
   /** 积压的 Trigger：批处理时合并成一次研判 */
   private pending: Trigger[] = [];
@@ -107,6 +121,7 @@ export class Router {
     this.sink = deps.sink;
     this.facts = [...(deps.knownFacts ?? [])];
     this.defaultIntensity = deps.defaultIntensity ?? 'execute';
+    this.intensityOf = deps.intensityOf;
   }
 
   // -------------------------------------------------------------------------
@@ -251,7 +266,7 @@ export class Router {
     const mandate: Mandate = {
       id: this.newId(ID_PREFIX.mandate),
       scope: this.scopeOf(trigger, worker),
-      intensity: this.defaultIntensity,
+      intensity: this.intensityFor(trigger),
       policyVersion: 'v1',
     };
     await this.store.saveMandate(mandate);
@@ -346,6 +361,83 @@ export class Router {
     };
   }
 
+  /**
+   * 重跑一张票：拿回原始 Trigger，重新派给同一个 Worker。
+   *
+   * 场景：生产环境的任务停在「待人工确认」；人批了之后，在看板上重跑。
+   *
+   * 为什么允许绕过幂等键：幂等键防的是**事件重复投递**，
+   * 而这里是**人明确要求重跑**——同一张票本来就该能再跑一次。
+   */
+  async retry(ticketId: string): Promise<RetryOutcome> {
+    const ticket = await this.store.getTicket(ticketId);
+    if (!ticket) return { ok: false, reason: '票据不存在' };
+    if (ticket.status === 'open') return { ok: false, reason: '票据正在执行中' };
+
+    const trigger = ticket.triggerId
+      ? await this.store.getTrigger(ticket.triggerId)
+      : undefined;
+    if (!trigger) return { ok: false, reason: '找不到原始触发事件' };
+
+    const worker = this.workers.find((w) => w.id === ticket.assignee);
+    if (!worker) return { ok: false, reason: '找不到责任 Worker' };
+
+    const mandate = ticket.mandateId
+      ? await this.store.getMandate(ticket.mandateId)
+      : undefined;
+
+    ticket.status = 'open';
+    ticket.updatedAt = this.now();
+    await this.store.saveTicket(ticket);
+    this.publish('dispatched', { workerId: worker.id, retry: true }, trigger, ticket.threadId, ticket.id);
+
+    let report: WorkerReport;
+    try {
+      report = await worker.execute(ticket, trigger, mandate);
+    } catch (err) {
+      report = {
+        summary: `执行失败：${err instanceof Error ? err.message : String(err)}`,
+        outcome: 'blocked',
+        needsHuman: true,
+        question: 'Worker 执行异常，是否重试或换执行环境？',
+      };
+    }
+
+    ticket.status = 'ended';
+    ticket.updatedAt = this.now();
+    ticket.outcome = report.outcome;
+    ticket.summary = report.summary;
+    ticket.needsHuman = report.needsHuman === true;
+    ticket.question = report.question;
+    await this.store.saveTicket(ticket);
+
+    for (const fact of report.facts ?? []) {
+      this.rememberFact(`${fact.statement}（来源：${fact.source}）`);
+    }
+
+    this.publish(
+      'ticket_closed',
+      { outcome: report.outcome, summary: report.summary, needsHuman: report.needsHuman === true, retry: true },
+      trigger,
+      ticket.threadId,
+      ticket.id,
+    );
+
+    const note = notification(this.renderReport(report), this.channel, {
+      threadId: ticket.threadId,
+      ticketId: ticket.id,
+    });
+    this.publish(
+      'notify',
+      { channel: note.channel, text: note.text, wordCount: note.wordCount },
+      trigger,
+      ticket.threadId,
+      ticket.id,
+    );
+
+    return { ok: true, ticket, report };
+  }
+
   // -------------------------------------------------------------------------
   // 订阅与全局视图
   // -------------------------------------------------------------------------
@@ -417,6 +509,19 @@ export class Router {
       if (hit) return hit;
     }
     return this.workers[0];
+  }
+
+  /**
+   * 授权强度：显式指定优先；否则按目标环境推导。
+   *
+   * 生产环境默认抬到 `external`——`external` 强度**没有自动执行路径**，
+   * Worker 拿到它就必须先拿到人工批准，否则一次请求都不发。
+   */
+  private intensityFor(trigger: Trigger): MandateIntensity {
+    const explicit = this.intensityOf?.(trigger);
+    if (explicit) return explicit;
+    if (trigger.labels?.env === 'prod') return 'external';
+    return this.defaultIntensity;
   }
 
   /** 授权范围：项目 + 工作台族 + Trigger 标签 */

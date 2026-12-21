@@ -43,3 +43,31 @@ export function setCases(state: ApiWorkbenchState, cases: TestCase[]): void {
 export function setReport(state: ApiWorkbenchState, report: RunReport): void {
   state.report = report;
 }
+
+/**
+ * 按 key 隔离的工作台现场登记表。
+ *
+ * 会话面按会话隔离、编排面按 Thread 隔离——两边的需求一样：
+ * 「这次活动的工作台现场」不能与别的活动串味（用例集、报告都是状态）。
+ */
+export interface ApiStateRegistry {
+  get(key: string): ApiWorkbenchState;
+  keys(): string[];
+}
+
+export function createApiStateRegistry(): ApiStateRegistry {
+  const states = new Map<string, ApiWorkbenchState>();
+  return {
+    get(key: string): ApiWorkbenchState {
+      let state = states.get(key);
+      if (!state) {
+        state = createApiWorkbenchState();
+        states.set(key, state);
+      }
+      return state;
+    },
+    keys(): string[] {
+      return [...states.keys()];
+    },
+  };
+}

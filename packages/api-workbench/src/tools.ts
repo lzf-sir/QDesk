@@ -17,13 +17,46 @@ import type { ToolDef } from 'agent-core';
 import { attributeReport, summarizeAttribution } from './attribute.js';
 import { loadSpec, setCases, setReport, type ApiWorkbenchState } from './state.js';
 
-/** 人工确认请求器：生产环境动作必须经它 */
+/** 人工确认请求 */
+export interface ApprovalInput {
+  action: string;
+  target: string;
+  detail: string;
+}
+
+/**
+ * 人工确认请求器：生产环境动作必须经它。
+ *
+ * 两种等待方式，对应两种现场：
+ *   request  —— **等待**（会话面：人在线，模型等着；人点了才继续）
+ *   register —— **只登记不等待**（编排面：队列不能挂在人的审批上，
+ *               否则一条 CI 失败会把 webhook 挂住两分钟）
+ */
 export interface ApprovalRequester {
-  request(input: {
-    action: string;
-    target: string;
-    detail: string;
-  }): Promise<'approved' | 'rejected'>;
+  request(input: ApprovalInput): Promise<'approved' | 'rejected'>;
+  /** 只登记待确认并立刻返回 ID（不等待决策） */
+  register?(input: ApprovalInput): { id: string };
+  /** 查有没有针对该目标的**已批准**记录（编排面重跑时用） */
+  approvedFor?(target: string): boolean;
+}
+
+/**
+ * 人工批准的凭据：工作台内部构造，**模型伪造不了**。
+ *
+ * 为什么需要它：生产环境请求必须先有人批准。但批准这件事发生在
+ * 「工作台内部」（比如编排面人工批了之后重跑），
+ * 模型也会调用 run_cases——不能给它一个可以随手填的参数来绕过确认。
+ * 所以凭据是品牌类实例，模型只能传普通对象，`instanceof` 一判就露馅。
+ */
+export class ApprovalGrant {
+  constructor(
+    readonly target: string,
+    readonly grantedAt: string = new Date().toISOString(),
+  ) {}
+
+  static is(value: unknown): value is ApprovalGrant {
+    return value instanceof ApprovalGrant;
+  }
 }
 
 export interface ApiWorkbenchDeps {
@@ -145,7 +178,13 @@ export function createApiTools(deps: ApiWorkbenchDeps): ToolDef[] {
     },
     risk: 'low',
     handler: async (args) => {
-      const a = args as { baseUrl?: string; env?: string; caseIds?: string[] };
+      const a = args as {
+        baseUrl?: string;
+        env?: string;
+        caseIds?: string[];
+        /** 工作台内部的人工批准凭据（模型不传，见 ApprovalGrant） */
+        approvalGrant?: unknown;
+      };
       if (!a.baseUrl) throw new Error('需要 baseUrl');
       if (state.cases.length === 0) throw new Error('还没有用例，先调用 generate_cases');
 
@@ -153,20 +192,24 @@ export function createApiTools(deps: ApiWorkbenchDeps): ToolDef[] {
       const preset = ENV_PRESETS[envName];
       if (!preset) throw new Error(`未知环境 ${envName}`);
 
-      // 红线：生产环境的请求必须经人工确认，没有自动通道
+      // 红线：生产环境的请求必须经人工确认，没有自动通道。
+      // approvalGrant 是工作台内部（人工批准后重跑）带来的凭据，
+      // **故意不写进 parameters**——模型不该知道它的存在。
       if (preset.requiresApproval) {
-        if (!deps.approval) {
-          throw new Error(
-            `目标环境 ${envName} 需要人工确认后才能发请求，但当前没有确认通道；已拒绝执行`,
-          );
-        }
-        const decision = await deps.approval.request({
-          action: '向生产环境发送测试请求',
-          target: `${a.baseUrl}（${state.cases.length} 条用例）`,
-          detail: '生产环境请求可能产生真实副作用，必须人工确认',
-        });
-        if (decision !== 'approved') {
-          throw new Error('生产环境请求未获批准，已拒绝执行');
+        if (!ApprovalGrant.is(a.approvalGrant)) {
+          if (!deps.approval) {
+            throw new Error(
+              `目标环境 ${envName} 需要人工确认后才能发请求，但当前没有确认通道；已拒绝执行`,
+            );
+          }
+          const decision = await deps.approval.request({
+            action: '向生产环境发送测试请求',
+            target: `${a.baseUrl}（${state.cases.length} 条用例）`,
+            detail: '生产环境请求可能产生真实副作用，必须人工确认',
+          });
+          if (decision !== 'approved') {
+            throw new Error('生产环境请求未获批准，已拒绝执行');
+          }
         }
       }
 

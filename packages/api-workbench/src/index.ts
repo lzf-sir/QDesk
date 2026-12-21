@@ -9,10 +9,12 @@ export {
   type ApprovalRequester,
 } from './tools.js';
 export {
+  createApiStateRegistry,
   createApiWorkbenchState,
   loadSpec,
   setCases,
   setReport,
+  type ApiStateRegistry,
   type ApiWorkbenchState,
 } from './state.js';
 export {
