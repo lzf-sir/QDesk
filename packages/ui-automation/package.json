@@ -19,6 +19,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "agent-core": "workspace:*",
     "orchestrator": "workspace:*"
   },
   "devDependencies": {

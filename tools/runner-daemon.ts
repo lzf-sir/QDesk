@@ -51,6 +51,17 @@ const execute = createRunnerExecutor({
   headless: process.env.QDESK_RUNNER_HEADFUL !== '1',
   // 模拟驱动的页面模型来自端侧本地文件（任务负载无权指定）
   mockPagesFile: process.env.QDESK_RUNNER_MOCK_PAGES,
+  // 实时帧：推给服务端的内存 ring（「内置浏览器视窗」的直播画面）。
+  // fire-and-forget——帧是预览不是证据，推失败不影响执行与回报。
+  onFrame: (taskId, frame) => {
+    void fetch(`${apiBase}/runner/tasks/${encodeURIComponent(taskId)}/frames`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(frame),
+    }).catch(() => {
+      /* 帧推送失败静默：直播断了不等于执行断了 */
+    });
+  },
 });
 
 const daemon = new RunnerDaemon({

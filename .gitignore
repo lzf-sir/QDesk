@@ -27,6 +27,9 @@ __pycache__/
 *.pyc
 .venv/
 
+# 过程数据（截图/演示产物）
+output/
+
 # 测试与本地数据
 .tmp/
 *.local.md

@@ -20,6 +20,7 @@ import {
   type BrowserDriver,
   type MockPageSpec,
   type UiCase,
+  type UiLiveFrame,
 } from '@qdesk/ui-automation';
 
 export interface RunnerExecOptions {
@@ -39,6 +40,11 @@ export interface RunnerExecOptions {
    * 任务负载只能决定「跑什么」，不能决定「用什么跑」。
    */
   mockPagesFile?: string;
+  /**
+   * 实时帧回调（「内置浏览器视窗」的直播画面）。
+   * 帧是瞬时预览不是证据：回调抛错不影响执行与结论。
+   */
+  onFrame?: (taskId: string, frame: UiLiveFrame) => void | Promise<void>;
 }
 
 /** 把 {{env.X}} 引用换成本机的真实值——只在内存里，不回传 */
@@ -182,6 +188,9 @@ export async function executeUiTask(
       evidenceDir: typeof spec.evidenceDir === 'string' ? spec.evidenceDir : opts.evidenceDir,
       viewport: (spec.viewport as { width: number; height: number }) ?? undefined,
       timeoutMs: task.timeoutMs || 300_000,
+      onFrame: opts.onFrame
+        ? (frame) => opts.onFrame!(task.id, frame)
+        : undefined,
     });
 
     const failed = results.filter((r) => r.outcome !== 'passed');

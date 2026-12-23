@@ -16,11 +16,8 @@ import {
   type EventSink,
   type GateContext,
   type OrchestratorStore,
-  type Ticket,
   type Trigger,
-  type WorkerReport,
   type WorkerRuntime,
-  type Workbench,
 } from "orchestrator";
 import {
   createApiStateRegistry,
@@ -46,29 +43,6 @@ export interface OrchestratorBundle {
   store: OrchestratorStore;
   log: EventLog;
   workers: WorkerRuntime[];
-}
-
-/**
- * M1 占位 Worker：真实工作台工具集尚未接入，这里如实汇报「未执行」，
- * 绝不伪造测试结果（红线：不发明测试结果）。
- */
-export function createPlaceholderWorker(
-  id = "wk-placeholder",
-  workbench: Workbench = "api",
-): WorkerRuntime {
-  return {
-    id,
-    workbench,
-    async execute(ticket: Ticket, trigger: Trigger): Promise<WorkerReport> {
-      return {
-        summary: `（M1 占位）${workbench} 工具集尚未接入，未执行：${ticket.title}`,
-        outcome: "inconclusive",
-        facts: [{ statement: "任务未执行：工作台工具集未接入", source: "placeholder-worker" }],
-        needsHuman: true,
-        question: "该工作台工具集接入了吗？",
-      };
-    },
-  };
 }
 
 export interface ApiWorkerOptions {

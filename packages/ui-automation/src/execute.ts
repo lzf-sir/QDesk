@@ -17,6 +17,7 @@ import type {
   UiCase,
   UiCaseResult,
   UiFailureCategory,
+  UiLiveFrame,
   UiStep,
 } from './types.js';
 
@@ -32,6 +33,11 @@ export interface ExecuteUiCaseOptions {
   viewport?: { width: number; height: number };
   /** 可注入时钟（测试用） */
   now?: () => number;
+  /**
+   * 实时帧回调（「内置浏览器视窗」的直播画面）。
+   * 帧是瞬时预览、不是证据：回调抛错或截图失败都**不影响执行与结论**。
+   */
+  onFrame?: (frame: UiLiveFrame) => void | Promise<void>;
 }
 
 const DEFAULT_STEP_TIMEOUT_MS = 10_000;
@@ -187,8 +193,47 @@ export async function executeUiCase(opts: ExecuteUiCaseOptions): Promise<UiCaseR
     defaultTimeoutMs: opts.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
   };
 
+  // —— 实时帧：给「内置浏览器视窗」的直播画面 ——
+  // 纪律：帧失败绝不影响执行与结论（截图抛错 / 回调抛错都吞掉）。
+  // running 帧 250ms 节流：步骤密集时不必每毫秒都推。
+  let frameSeq = 0;
+  let lastRunningFrameAt = 0;
+  const captureFrame = async (
+    phase: UiLiveFrame['phase'],
+    stepIndex: number,
+    stepKind: string,
+    opts2: { force?: boolean } = {},
+  ): Promise<void> => {
+    if (!opts.onFrame || !page) return;
+    try {
+      const ts = now();
+      if (phase === 'running' && !opts2.force && ts - lastRunningFrameAt < 250) return;
+      if (phase === 'running') lastRunningFrameAt = ts;
+      const shot = page.liveFrame
+        ? await page.liveFrame()
+        : await page.screenshot({ fullPage: false });
+      frameSeq += 1;
+      await opts.onFrame({
+        caseId: uiCase.id,
+        seq: frameSeq,
+        stepIndex,
+        stepKind,
+        phase,
+        ts,
+        url: page.url?.(),
+        contentType: shot.contentType,
+        data: Buffer.from(shot.bytes).toString('base64'),
+      });
+    } catch {
+      /* 帧是直播不是证据：失败静默，绝不打断执行 */
+    }
+  };
+
+  await captureFrame('init', -1, 'init', { force: true });
+
   for (let i = 0; i < uiCase.steps.length; i++) {
     const step = uiCase.steps[i];
+    await captureFrame('running', i, step.kind);
     try {
       if (step.kind === 'screenshot') {
         const shot = await page.screenshot({ fullPage: false });
@@ -201,11 +246,13 @@ export async function executeUiCase(opts: ExecuteUiCaseOptions): Promise<UiCaseR
         );
         executed += 1;
         stepLog.push(`✓ ${i} screenshot`);
+        await captureFrame('done', i, step.kind, { force: true });
         continue;
       }
       await runStep(page, step, ctx);
       executed += 1;
       stepLog.push(`✓ ${i} ${step.kind}`);
+      await captureFrame('done', i, step.kind, { force: true });
     } catch (err) {
       executed += 1;
       failedStep = {
@@ -216,6 +263,7 @@ export async function executeUiCase(opts: ExecuteUiCaseOptions): Promise<UiCaseR
         category: categorizeError(err),
       };
       stepLog.push(`✗ ${i} ${step.kind} — ${failedStep.category}：${failedStep.message}`);
+      await captureFrame('failed', i, step.kind, { force: true });
       // 失败现场取证：截图 + DOM
       try {
         const shot = await page.screenshot({ fullPage: true });

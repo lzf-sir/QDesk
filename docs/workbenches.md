@@ -1,6 +1,6 @@
 # QDesk 三大工作台设计（功能测试 / 接口测试 / UI 自动化）
 
-> 状态：**规划草案，未经实现验证**。每个工作台是一个独立 Agent，共享 `packages/agent-core` 运行时；差异只在系统提示、技能（skills）与工具集。
+> 状态：**已实现并验证**（M2–M6 落地，本文各章附落地状态表）。每个工作台是一个独立 Agent，共享 `packages/agent-core` 运行时；差异只在系统提示（`services/api/src/types.ts` 的 `SYSTEM_PROMPTS`）与工具集（各工作台包）。
 
 ## 0. 共享设计
 

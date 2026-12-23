@@ -1,7 +1,9 @@
-# @qdesk/web — QDesk Web 开发壳（M1）
+# @qdesk/web — QDesk Web 壳
 
-类 Codex 的测试 Agent 工作台 Web 界面骨架，Vite + React + TypeScript，
-M1 阶段全部由 `src/data/mock.ts` 示例数据驱动，未接入后端。
+类 Codex 的测试 Agent 工作台 Web 界面，Vite + React + TypeScript。
+已接后端（`services/api`）：会话链路（列表/创建/发消息/审批轮询）、
+任务看板（真数据 + 下达目标/审批/重跑）、三台 Studio；
+后端不可用时自动回落 mock 数据，不白屏。
 
 ## 运行
 

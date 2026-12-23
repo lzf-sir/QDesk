@@ -180,7 +180,7 @@ export function SettingsDialog({ open, onClose, user, onSignOut }: Props) {
                     退出登录
                   </button>
                 )}
-                <span className="qd-profile-actions-note">M1 未接入鉴权，仅演示</span>
+                <span className="qd-profile-actions-note">未接入鉴权，仅演示</span>
               </div>
             </div>
           )}
@@ -213,18 +213,18 @@ export function SettingsDialog({ open, onClose, user, onSignOut }: Props) {
                 checked={settings.focusMode}
                 onChange={() => toggle('focusMode')}
               />
+              <ToggleRow
+                label="实时事件流"
+                desc="看板连后端（SSE 实时收事件）；关掉只看本地示例"
+                checked={settings.liveFeed}
+                onChange={() => toggle('liveFeed')}
+              />
             </section>
           )}
 
           {tab === 'hidden' && (
             <section className="qd-settings-section">
               <h3 className="qd-settings-title">隐藏功能</h3>
-              <ToggleRow
-                label="实时事件流"
-                desc="连后端 SSE，实时收事件"
-                checked={settings.liveFeed}
-                onChange={() => toggle('liveFeed')}
-              />
               <ToggleRow
                 label="原始事件载荷"
                 desc="事件流里展开原始 payload"

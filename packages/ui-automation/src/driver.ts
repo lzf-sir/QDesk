@@ -52,6 +52,14 @@ export interface UiPage {
   screenshot(opts?: { fullPage?: boolean }): Promise<{ bytes: Uint8Array; contentType: string }>;
   /** 当前页面 HTML（DOM 证据） */
   content(): Promise<string>;
+  /** 当前页面地址（实时视窗的地址栏用；拿不到返回 undefined） */
+  url?(): string | undefined;
+  /**
+   * 实时帧（「内置浏览器视窗」的直播画面）。
+   * 与 screenshot 分开：证据截图要全保真，实时帧要小而快（JPEG 低质量 / SVG 占位）。
+   * 不实现则执行器退回用 screenshot。
+   */
+  liveFrame?(): Promise<{ bytes: Uint8Array; contentType: string }>;
   /** 结束录制并吐出 trace 证据（可选实现） */
   trace?(): Promise<{ bytes: Uint8Array; name: string } | undefined>;
   close(): Promise<void>;
@@ -80,6 +88,8 @@ interface PwLocator {
   click(opts?: unknown): Promise<void>;
 }
 interface PwPage {
+  /** 当前地址（Playwright 的 page.url 只读属性） */
+  readonly url: string;
   goto(url: string, opts?: unknown): Promise<unknown>;
   locator(selector: string): PwLocator;
   content(): Promise<string>;
@@ -247,6 +257,14 @@ export async function createPlaywrightDriver(
           const bytes = await page.screenshot({ fullPage: o?.fullPage ?? false });
           return { bytes, contentType: 'image/png' };
         },
+        url() {
+          return page.url;
+        },
+        async liveFrame() {
+          // 实时帧用低质量 JPEG：比 PNG 小一个量级，帧流才扛得住
+          const bytes = await page.screenshot({ type: 'jpeg', quality: 60 });
+          return { bytes, contentType: 'image/jpeg' };
+        },
         async content() {
           return page.content();
         },
@@ -381,6 +399,28 @@ export function createMockDriver(pages: MockPageSpec[]): BrowserDriver {
         },
         async screenshot() {
           return { bytes: BLANK_PNG, contentType: 'image/png' };
+        },
+        url() {
+          return current?.url;
+        },
+        async liveFrame() {
+          // 模拟驱动没有真画面：出一张 SVG 占位帧（地址 + 页面文本摘要），
+          // 让「内置浏览器视窗」在离线演示里也能看到画面随步骤变化。
+          const esc = (s: string): string =>
+            s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const url = current?.url ?? 'about:blank';
+          const text = (current?.text ?? '').slice(0, 400);
+          const svg =
+            `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400">` +
+            `<rect width="640" height="400" fill="#1e1e24"/>` +
+            `<rect x="8" y="8" width="624" height="28" rx="6" fill="#2d2d36"/>` +
+            `<text x="18" y="27" fill="#9aa0ae" font-size="13" font-family="monospace">${esc(url)}</text>` +
+            `<text x="20" y="70" fill="#e6e6ea" font-size="15" font-family="sans-serif">${esc(
+              text.split('\n')[0] ?? '(模拟页面)',
+            )}</text>` +
+            `<text x="20" y="96" fill="#6d7180" font-size="12" font-family="sans-serif">模拟驱动 · 占位帧（非真实浏览器画面）</text>` +
+            `</svg>`;
+          return { bytes: Buffer.from(svg, 'utf8'), contentType: 'image/svg+xml' };
         },
         async content() {
           return current ? `<html><body>${current.text ?? ''}</body></html>` : '<html></html>';

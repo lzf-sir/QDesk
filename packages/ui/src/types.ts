@@ -1,6 +1,6 @@
 /**
  * QDesk 共享类型定义。
- * M1 界面骨架阶段：全部由示例 mock 数据驱动，未接入后端。
+ * 界面共享类型：会话面（Session/TimelineItem）+ 编排面（Board* 看板）。
  */
 
 export type WorkbenchId = 'functional' | 'api' | 'ui-auto'
@@ -115,6 +115,11 @@ export interface ApprovalItem extends TimelineItemBase {
   target: string
   /** 审批状态；缺省视为待审批 */
   status?: 'pending' | 'approved' | 'rejected'
+  /**
+   * 后端审批登记簿里的 id（POST /sessions/:id/approvals/:approvalId 用）。
+   * mock 会话与事件流里的审批卡没有登记簿条目，缺省——此时决策只更新本地展示。
+   */
+  approvalId?: string
 }
 
 export interface DiffLine {
@@ -208,4 +213,16 @@ export interface BoardEvent {
   text: string
   /** 原始载荷（隐藏功能「原始事件载荷」用） */
   payload?: Record<string, unknown>
+}
+
+/** 待人工确认（审批登记簿的一条记录，看板「待办」区展示） */
+export interface BoardApproval {
+  id: string
+  action: string
+  target: string
+  detail: string
+  status: 'pending' | 'approved' | 'rejected' | 'timeout' | 'expired' | 'consumed'
+  createdAt: string
+  /** 批准有效期截止（ISO 8601） */
+  expiresAt: string
 }

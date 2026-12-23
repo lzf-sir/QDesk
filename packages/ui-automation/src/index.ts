@@ -45,12 +45,19 @@ export {
   createUiWorker,
   type UiWorkerDeps,
 } from './worker.js';
+export {
+  createUiTools,
+  type UiRunnerDevice,
+  type UiRunnerTaskView,
+  type UiSessionToolDeps,
+} from './tools.js';
 export type {
   UiApprovalRequester,
   UiArtifact,
   UiCase,
   UiCaseResult,
   UiFailureCategory,
+  UiLiveFrame,
   UiOutcome,
   UiRunnerGateway,
   UiRunnerResult,

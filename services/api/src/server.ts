@@ -29,6 +29,8 @@ import {
 } from "./store.js";
 import {
   createMockApiFlow,
+  createMockFunctionalFlow,
+  createMockUiFlow,
   createProviderFromEnv,
   envProviderFactory,
   type ProviderFactory,
@@ -60,11 +62,18 @@ import {
 } from "orchestrator";
 import { createAssessor } from "./assessor.js";
 import { ApprovalRegistry } from "./approvals.js";
+import { LiveFrameHub } from "./liveFrames.js";
 import {
   createApiTools,
   createApiWorkbenchState,
   type ApiWorkbenchState,
 } from "@qdesk/api-workbench";
+import {
+  createFunctionalTools,
+  createFunctionalWorkbenchState,
+  type FunctionalWorkbenchState,
+} from "@qdesk/functional-workbench";
+import { createUiTools } from "@qdesk/ui-automation";
 import { createStateLayer, type StateLayer } from "./state.js";
 import type { RunnerTaskKind } from "@qdesk/state";
 import { randomUUID } from "node:crypto";
@@ -124,14 +133,23 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   const providerFactory = opts.providerFactory ?? envProviderFactory;
   /**
    * provider 选择：注入了工厂就用工厂（测试可注入）；
-   * 否则——有 key 用真实接口；无 key 时，接口测试台走**真实工具链的 mock 剧本**
-   * （import_openapi → generate_cases → run_cases → get_report），
-   * 于是没有 key 也能完整跑一遍 M2 的链路。
+   * 否则——有 key 用真实接口；无 key 时**三台各走自己的 mock 剧本**：
+   *   接口台 import_openapi → generate_cases → run_cases → get_report（M2）
+   *   功能台 import_requirement → … → get_report（M4）
+   *   UI 台 list_runners / run_ui_cases（M3）
+   * 于是没有 key 也能完整跑通每台的真工具链。
    */
   const providerFor = (workbench: WorkbenchId): Provider => {
     if (opts.providerFactory) return opts.providerFactory();
     if (process.env.QDESK_API_KEY?.trim()) return createProviderFromEnv();
-    return workbench === "api" ? createMockApiFlow() : createProviderFromEnv();
+    switch (workbench) {
+      case "api":
+        return createMockApiFlow();
+      case "functional":
+        return createMockFunctionalFlow();
+      case "ui-automation":
+        return createMockUiFlow();
+    }
   };
   const ownsState = !opts.state;
   const state = opts.state ?? createStateLayer();
@@ -183,8 +201,8 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   eventSink = orchestrator.log;
   const app = Fastify({ logger: opts.logger ?? false });
 
-  // 工具注册表：按工作台注册；接口测试台已接入真实工具（M2）。
-  // 会话状态（接口清单/用例/报告）按会话隔离。
+  // 工具注册表：按工作台注册，**三台都有真实工具**（接口台 M2、功能台 M4、UI 台 M3）。
+  // 会话状态按会话隔离：接口台的用例集、功能台的需求/用例互不串味。
   const workbenchStates = new Map<string, ApiWorkbenchState>();
   const stateFor = (sessionId: string): ApiWorkbenchState => {
     let state = workbenchStates.get(sessionId);
@@ -195,15 +213,40 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     return state;
   };
 
+  const functionalStates = new Map<string, FunctionalWorkbenchState>();
+  const functionalStateFor = (sessionId: string): FunctionalWorkbenchState => {
+    let state = functionalStates.get(sessionId);
+    if (!state) {
+      state = createFunctionalWorkbenchState();
+      functionalStates.set(sessionId, state);
+    }
+    return state;
+  };
+
   const toolsFor = (workbench: WorkbenchId, sessionId: string): ToolDef[] => {
-    if (workbench !== "api") return [];
-    return createApiTools({
-      state: stateFor(sessionId),
-      secrets: {},
-      approval: {
-        request: async (req) => approvals.request(req),
-      },
-    });
+    if (workbench === "api") {
+      return createApiTools({
+        state: stateFor(sessionId),
+        secrets: {},
+        approval: {
+          // 带上 sessionId：会话面审批按会话隔离（M5 的 target 统一不受影响）
+          request: async (req) => approvals.request({ ...req, sessionId }),
+        },
+      });
+    }
+    if (workbench === "functional") {
+      return createFunctionalTools({ state: functionalStateFor(sessionId) });
+    }
+    if (workbench === "ui-automation") {
+      return createUiTools({
+        runner: state.runner,
+        secrets: {},
+        approval: {
+          request: async (req) => approvals.request({ ...req, sessionId }),
+        },
+      });
+    }
+    return [];
   };
 
   // 容忍空 JSON 体：POST /orchestrator/flush 这类无请求体的操作不该被 415 拦下，
@@ -344,11 +387,18 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   );
 
   // ---- 人工确认（不可逆动作） ----
+  //
+  // 会话面审批按会话隔离：带 sessionId 的记录只出现在自己的会话里；
+  // 编排面审批（无 sessionId，对应票据）两面都可见——这正是 M5
+  // 「审批 target 统一，会话面与编排面看到的是同一条待确认」的语义。
 
   app.get<{ Params: { id: string } }>("/sessions/:id/approvals", async (req, reply) => {
     const session = await store.get(req.params.id);
     if (!session) return reply.code(404).send({ error: "session not found" });
-    return { approvals: approvals.list() };
+    const list = approvals
+      .list()
+      .filter((a) => a.sessionId === undefined || a.sessionId === req.params.id);
+    return { approvals: list };
   });
 
   app.post<{
@@ -360,6 +410,11 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
     const decision = req.body?.decision;
     if (decision !== "approved" && decision !== "rejected") {
       return reply.code(400).send({ error: 'decision must be "approved" or "rejected"' });
+    }
+    // 别的会话的审批不能在这里批：记录带 sessionId 且不匹配 → 按不存在处理
+    const record = approvals.get(req.params.approvalId);
+    if (record?.sessionId !== undefined && record.sessionId !== req.params.id) {
+      return reply.code(404).send({ error: "approval not found or already decided" });
     }
     const ok = approvals.decide(req.params.approvalId, decision);
     if (!ok) return reply.code(404).send({ error: "approval not found or already decided" });
@@ -571,6 +626,55 @@ export function buildServer(opts: BuildServerOptions = {}): FastifyInstance {
   const runnerDisabled = {
     error: "runner registry 未启用：状态层初始化失败",
   };
+
+  // 实时帧中枢：端侧推帧 → 内存 ring → SSE 广播给「内置浏览器视窗」。
+  // 帧是瞬时预览不是证据：不落盘、不进状态库，重启即失（见 liveFrames.ts）。
+  const liveFrames = new LiveFrameHub();
+
+  /**
+   * 端侧推一帧（守护进程 fire-and-forget）。
+   * 帧不合法 → 400；合法 → 202 入 ring 并广播。
+   */
+  app.post<{
+    Params: { id: string };
+    Body: Record<string, unknown>;
+  }>("/runner/tasks/:id/frames", async (req, reply) => {
+    const ok = liveFrames.push(req.params.id, req.body as never);
+    if (!ok) {
+      return reply.code(400).send({ error: "invalid frame (missing fields or data too large)" });
+    }
+    return reply.code(202).send({ accepted: true });
+  });
+
+  /** 某任务的最近帧（前端迟到接入时先拉快照，再听 SSE 增量） */
+  app.get<{ Params: { id: string } }>("/runner/tasks/:id/frames", async (req, reply) => {
+    if (!runner) return reply.code(503).send(runnerDisabled);
+    const task = runner.getTask(req.params.id);
+    if (!task) return reply.code(404).send({ error: "task not found" });
+    return { frames: liveFrames.recent(req.params.id) };
+  });
+
+  /** 实时帧直播（SSE）：每帧一条 data；接入时先发一条 snapshot 帧集 */
+  app.get("/runner/live", (req, reply) => {
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    reply.raw.write(`: connected\n\n`);
+    reply.raw.write(
+      `data: ${JSON.stringify({ type: "snapshot", frames: liveFrames.snapshot() })}\n\n`,
+    );
+
+    const unsubscribe = liveFrames.subscribe((frame) => {
+      reply.raw.write(`data: ${JSON.stringify({ type: "frame", frame })}\n\n`);
+    });
+    req.raw.on("close", () => {
+      unsubscribe();
+      reply.raw.end();
+    });
+    return reply;
+  });
 
   app.post<{ Body: { id?: unknown; capabilities?: unknown; capacity?: unknown } }>(
     "/runner/heartbeat",

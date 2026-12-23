@@ -1,6 +1,6 @@
 /**
  * M1 示例数据（mock）——三个工作台各一组贴近测试场景的示例会话。
- * 全部为虚构示例，未接入后端；接真实 API 后替换本文件的数据源即可。
+ * 全部为虚构示例：后端不可用时的回落数据源（接真实 API 后由其整组替换）。
  */
 import type { PlanStep, Session, Workbench } from '@qdesk/ui'
 

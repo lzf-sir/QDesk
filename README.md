@@ -2,7 +2,7 @@
 
 **测试工作台** —— 类 Codex 的测试 Agent 平台：下达测试任务（或环境事件自动触发）→ 规划 → 调用测试工具执行 → 观察 → 反思补全 → 产出报告，过程可观察、可中断、可回滚。
 
-> 状态：**M1 已完成，v2 架构已落地内核**。v2 采用 Super-agent（DeepSeek Harness）的双层架构重写；设计主文档见 [docs/superagent-design.md](docs/superagent-design.md)，架构总纲见 [docs/architecture.md](docs/architecture.md)。
+> 状态：**M0–M5 全部完成，三台会话面与编排面已打通**。v2 采用 Super-agent（DeepSeek Harness）的双层架构重写；设计主文档见 [docs/superagent-design.md](docs/superagent-design.md)，架构总纲见 [docs/architecture.md](docs/architecture.md)。
 > 本文档中标注「已验证」的部分有测试覆盖，标注「规划」的部分尚未实现。
 
 ## 定位
@@ -68,7 +68,7 @@ Worker 层（上下文隔离 · 完整工具 · 只向 Router 汇报）
 | 模型接入 | `packages/providers`（多 LLM 提供商适配） | Loop |
 | 测试领域模型 | `packages/test-core`（用例、断言、报告） | Probe |
 | UI 自动化引擎 | Playwright（`packages/ui-automation`） | Probe |
-| 提示词与技能 | `packages/skills`（每台一套） | Lex |
+| 提示词与技能 | `services/api/src/types.ts` 的 `SYSTEM_PROMPTS`（每台一套）+ 各工作台包内的工具集 | Lex |
 | 评测与质量门禁 | `packages/evals` | Probe |
 
 ## 仓库结构
@@ -90,13 +90,13 @@ QDesk/
 │   ├── evals/                 # 评测与质量门禁
 │   ├── test-core/             # ★ 测试领域模型：接口清单、用例、断言、执行、报告
 │   ├── api-workbench/         # ★ 接口测试工作台：工具集 + Worker（失败归因）
+│   ├── functional-workbench/  # ★ 功能测试工作台：需求 → 测试点 → 用例 → 缺陷草稿
+│   ├── ui-automation/         # ★ UI 自动化台：结构化用例 → 端侧执行 → 证据归因
 │   ├── providers/             # LLM 提供商适配
-│   ├── ui/                    # 共享 UI 组件
-│   ├── test-core/             # 测试领域模型（规划）
-│   ├── ui-automation/         # Playwright 引擎封装（规划）
-│   └── evals/                 # 评测与门禁（规划）
+│   └── ui/                    # 共享 UI 组件（三台 Studio + 看板 + 时间线）
 ├── tools/
-│   └── runner-daemon.ts       # 端侧执行守护进程参考实现（跑在用户机器上）
+│   ├── runner-daemon.ts       # 端侧执行守护进程入口（跑在用户机器上）
+│   └── demo-*.ts              # 各里程碑可跑演示（闭环 / UI / 功能台 / M5）
 └── services/
     └── api/                   # Fastify：会话面 + 编排面 + 守护进程协议
 ```
@@ -112,10 +112,11 @@ QDesk/
 | **M1.7** | **存算分离：SQLite 状态层 + 端侧执行守护进程（离线挂起/上线续做）** | ✅ |
 | **M1.8** | **评测门禁：批处理收益基准（单决定推理时间摊销）** | ✅ |
 | **M2** | **接口测试台 MVP：导入 OpenAPI → 确定性用例生成 → 执行断言 → 报告 → 失败归因（跑在 Router/Worker 之上）** | ✅ |
-| M2.5 | 事件接入：CI Webhook → Trigger → 自动开回归 Ticket；任务看板 UI | 规划 |
-| M3 | UI 自动化台 MVP + 端侧 Runner Daemon（Playwright 留在本地） | 规划 |
-| M4 | 功能测试台 MVP（三台共享 Thread 聚合） | 规划 |
-| M5 | 整合与门禁：状态入库、Watchdog 完整版、评测回归、审批流 | 规划 |
+| **M2.5** | **事件接入：CI Webhook → Trigger → 自动开回归 Ticket；任务看板 UI** | ✅ |
+| **M3** | **UI 自动化台 MVP + 端侧 Runner Daemon（Playwright 留在本地）** | ✅ |
+| **M4** | **功能测试台 MVP（三台共享 Thread 聚合）** | ✅ |
+| **M5** | **整合与门禁：状态入库、Watchdog 完整版、评测回归、审批流** | ✅ |
+| **M6** | **全功能打通：三台会话面真工具链、看板动作（下达/审批/重跑）、UI 台端侧视图、报告导出** | ✅ |
 
 ## 快速开始
 

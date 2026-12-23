@@ -7,7 +7,7 @@ const KIND_TEXT: Record<string, string> = {
   trace: 'trace',
 }
 
-/** 右栏：产物预览（用例表 / 接口响应 / diff / trace，M1 为占位 mock） */
+/** 右栏：产物预览（用例表 / 接口响应 / diff / trace） */
 export function ArtifactPanel({ artifacts }: { artifacts: Artifact[] }) {
   return (
     <section className="qd-section" aria-label="产物预览">
@@ -48,7 +48,7 @@ export function ArtifactPanel({ artifacts }: { artifacts: Artifact[] }) {
               </div>
             ) : (
               <pre className="qd-artifact-body">
-                {a.body ?? '（占位：接入后端后展示真实内容）'}
+                {a.body ?? '（该产物没有可预览的正文：只有引用或元数据）'}
               </pre>
             )}
           </div>

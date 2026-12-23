@@ -40,7 +40,8 @@ export const DEFAULT_SETTINGS: QDeskSettings = {
   theme: 'dark',
   density: 'comfortable',
   focusMode: false,
-  liveFeed: false,
+  // 看板默认连后端吃真数据；后端没起时 useBoard 自动回落 mock（不白屏）
+  liveFeed: true,
   rawPayloads: false,
   debugOverlay: false,
 }

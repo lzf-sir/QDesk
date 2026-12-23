@@ -111,6 +111,32 @@ export interface UiTaskSpec {
   mockPages?: unknown;
 }
 
+/**
+ * 实时帧：给「内置浏览器视窗」看的瞬时画面（不是证据）。
+ *
+ * 与 UiArtifact 的边界：证据（截图/trace）落端侧磁盘、只存引用、永久可复核；
+ * 实时帧走内存 ring buffer + SSE，服务重启即失、不进报告——
+ * 它是「看操作过程」的直播，不是「事后定责」的证据。两者不可混用。
+ */
+export interface UiLiveFrame {
+  caseId: string;
+  /** 用例内帧序号（从 1 开始，按产生顺序递增） */
+  seq: number;
+  /** 步骤下标（-1 = 用例开始、尚未进入任何步骤） */
+  stepIndex: number;
+  stepKind: string;
+  /** init = 页面刚建；running = 步骤执行中；done/failed = 步骤收束 */
+  phase: 'init' | 'running' | 'done' | 'failed';
+  /** 捕获时刻（epoch 毫秒） */
+  ts: number;
+  /** 当前页面地址（视窗地址栏用） */
+  url?: string;
+  /** image/jpeg | image/png | image/svg+xml */
+  contentType: string;
+  /** 帧内容（base64，不含 data: 前缀） */
+  data: string;
+}
+
 // ---------------------------------------------------------------------------
 // 端侧执行器网关：UI Worker 只通过它跟端侧说话
 // ---------------------------------------------------------------------------

@@ -186,8 +186,44 @@ export function ReflectionCard({ item }: { item: ReflectionItem }) {
   )
 }
 
-/** 最终报告卡：指标 + 要点 + 产物；导出为 M1 占位 */
+/** 把报告卡渲染成 Markdown 文本（导出用；报告是给人看的，Markdown 通用） */
+function reportToMarkdown(item: ReportItem): string {
+  const lines = [`# ${item.title}`, '', `导出时间：${new Date().toLocaleString('zh-CN')}`, '']
+  if (item.metrics.length > 0) {
+    lines.push('## 指标', '', '| 指标 | 值 |', '| --- | --- |')
+    for (const m of item.metrics) lines.push(`| ${m.label} | ${m.value} |`)
+    lines.push('')
+  }
+  if (item.highlights.length > 0) {
+    lines.push('## 要点', '')
+    for (const h of item.highlights) lines.push(`- ${h}`)
+    lines.push('')
+  }
+  if (item.artifacts.length > 0) {
+    lines.push('## 产物', '')
+    for (const a of item.artifacts) lines.push(`- ${a}`)
+    lines.push('')
+  }
+  return lines.join('\n')
+}
+
+/** 触发浏览器下载（Blob + 临时 a 标签，无外部依赖） */
+function downloadText(filename: string, text: string, mime: string): void {
+  const blob = new Blob([text], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+/** 最终报告卡：指标 + 要点 + 产物；导出为 Markdown 文件 */
 export function ReportCard({ item }: { item: ReportItem }) {
+  const exportReport = () => {
+    const safe = item.title.replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 40) || 'report'
+    downloadText(`${safe}.md`, reportToMarkdown(item), 'text/markdown;charset=utf-8')
+  }
   return (
     <article className="qd-card qd-card--report" aria-label="最终报告">
       <div className="qd-card-head">
@@ -222,12 +258,7 @@ export function ReportCard({ item }: { item: ReportItem }) {
       </div>
 
       <div className="qd-report-actions">
-        <button
-          type="button"
-          className="qd-btn"
-          disabled
-          title="M1 示例：导出功能待接入后端"
-        >
+        <button type="button" className="qd-btn" onClick={exportReport}>
           导出报告
         </button>
       </div>
@@ -285,7 +316,7 @@ export function ApprovalCard({
   )
 }
 
-/** 变更审查卡：diff 预览（确认落盘前的占位组件） */
+/** 变更审查卡：diff 预览（落盘确认走会话内审批流，这里只展示变更内容） */
 export function DiffCard({ item }: { item: DiffItem }) {
   return (
     <article className="qd-card qd-card--diff" aria-label="变更审查">
@@ -314,14 +345,7 @@ export function DiffCard({ item }: { item: DiffItem }) {
         </div>
       ))}
       <div className="qd-report-actions">
-        <button
-          type="button"
-          className="qd-btn"
-          disabled
-          title="M1 示例：确认提交待接入后端"
-        >
-          确认并提交
-        </button>
+        <span className="qd-state-hint">变更需在会话中确认后由 Agent 提交</span>
       </div>
     </article>
   )

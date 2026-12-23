@@ -15,6 +15,12 @@ export interface ApprovalRequest {
   action: string;
   target: string;
   detail: string;
+  /**
+   * 发起会话（仅会话面审批带）。
+   * 带了它，`GET /sessions/:id/approvals` 就能只返回该会话的待确认——
+   * 编排面审批不带 sessionId（它对应票据，与哪个会话无关）。
+   */
+  sessionId?: string;
 }
 
 /**

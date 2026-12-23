@@ -210,6 +210,9 @@ importers:
 
   packages/ui-automation:
     dependencies:
+      agent-core:
+        specifier: workspace:*
+        version: link:../agent-core
       orchestrator:
         specifier: workspace:*
         version: link:../orchestrator
